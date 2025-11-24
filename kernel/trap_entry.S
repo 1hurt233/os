@@ -68,12 +68,11 @@ __alltraps:
     mv      a0, sp
     call    trap_handler
 
-    # C 返回后，按约定：a0 仍然是 TrapContext*
-    mv      sp, a0
+
 
     
 __restore:
-    mv      sp, a0
+
     # 这里 sp = TrapContext*
     # 恢复 sstatus / sepc / 用户栈指针（到 sscratch）
     ld      t0, 32*8(sp)      # sstatus

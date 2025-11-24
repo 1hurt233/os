@@ -24,6 +24,7 @@ static inline long syscall3(long id, long arg0, long arg1, long arg2)
 enum {
     SYSCALL_WRITE = 64,
     SYSCALL_EXIT  = 93,
+    SYSCALL_YIELD = 124
 };
 
 long sys_write(long fd, const void *buf, long len)
@@ -34,11 +35,14 @@ long sys_write(long fd, const void *buf, long len)
                     len);
 }
 
-/* 这个函数理论上不返回 */
-__attribute__((noreturn))
+
 void sys_exit(int xstate)
 {
     (void) syscall3(SYSCALL_EXIT, xstate, 0, 0);
-    /* 如果真的返回了，死循环防止跑飞 */
-    while (1) { }
+
+}
+
+void sys_yield(void) {
+    register long a7 asm("a7") = SYSCALL_YIELD;
+    asm volatile("ecall" : : "r"(a7) : "memory");
 }

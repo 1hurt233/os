@@ -12,16 +12,9 @@ long write(long fd, const void *buf, size_t len);
 __attribute__((noreturn))
 void exit(int code);
 
-/*=========  简易输出接口  ===========*/
 
-/* 直接输出 '\0' 结尾字符串到 stdout */
 long puts(const char *s);
 
-/*
- * 打印一行（自动添加 '\n'）
- * 可选：如果你想简化 "println!" 也可以加一个：
- *
- * long println(const char *s);
- */
+
 
 #endif  /* __USERLIB_H__ */

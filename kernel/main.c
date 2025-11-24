@@ -1,17 +1,30 @@
 
 // kernel/main.c
 #include "sbi.h"
-#include "batch.h"
+#include "app.h"
 #include "trap.h"
-
+#include "task.h"
+#include "timer.h"
 
 
 void os_main(void)
 {
 
-    trap_init();  // 设置trap的入口地址为trap.S里的__alltraps
-    batch_init(); // 读取批处理系统的用户程序的地址
-    batch_run_next_app(); //开始执行用户程序
+    // 1. trap 入口
+    trap_init();
+
+    // 2. 多道程序加载
+    app_load_all();
+
+    // 3. 初始化任务管理器（为每个 app 建立 Task / TrapContext / TaskContext）
+    task_init();
+
+    // 3.5 开启时钟中断 + 设置第一次触发时间
+    enable_timer_interrupt();
+    set_next_trigger();
+
+    // 4. 启动第一个任务
+    task_run_first();
 
     while (1) { }
 }

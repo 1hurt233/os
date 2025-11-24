@@ -13,7 +13,9 @@ typedef struct TrapContext {
 //陷入trap时保存环境的结构体
 
 void trap_init(void);
-TrapContext *trap_handler(TrapContext *cx);
+void trap_handler(TrapContext *cx);
 
+// 新增：开启 S 模式时钟中断
+void enable_timer_interrupt(void);
 
 #endif

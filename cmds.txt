@@ -1,3 +1,3 @@
-qemu-system-riscv64 -machine virt -nographic -bios fw_jump.bin -device loader,file=target/os.bin,addr=0x80200000
+qemu-system-riscv64 -machine virt -nographic -bios opensbi.bin -device loader,file=target/os.bin,addr=0x80200000
 
 

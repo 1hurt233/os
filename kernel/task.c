@@ -1,0 +1,198 @@
+// kernel/task.c
+#include "task.h"
+#include "csr.h"
+#include "sbi.h"
+
+// 每个任务的内核栈大小
+#define KSTACK_SIZE  0x4000UL        // 16 KiB
+#define USTACK_SIZE 0x4000UL  // 16KiB
+
+
+TaskManager TASK_MANAGER;
+
+// 为每个任务分配一个内核栈
+static uint8_t KSTACK[MAX_APP_NUM][KSTACK_SIZE];
+
+static uint8_t USTACK[MAX_APP_NUM][USTACK_SIZE];
+
+// __switch 和 __restore 来自汇编
+extern void __switch(TaskContext *current, TaskContext *next);
+extern void __restore();
+
+
+// 初始化某个任务的 TrapContext
+static void trap_cx_init(TrapContext *cx, uintptr_t entry , uintptr_t user_sp)
+{
+    // 所有寄存器先清零
+    for (int i = 0; i < 32; i++) {
+        cx->x[i] = 0;
+    }
+
+    cx->x[2] = user_sp;
+
+    // sepc = 用户程序入口
+    cx->sepc = entry;
+
+    // sstatus: SPP=U, SPIE=1
+    uint64_t sstatus = r_sstatus();
+    // 清 SPP 位（bit 8 -> U）
+    sstatus &= ~(1ULL << 8);
+    // 设置 SPIE（bit 5）=1
+    sstatus |= (1ULL << 5);
+    cx->sstatus = sstatus;
+}
+
+// trap_return：从当前任务的 TrapContext 回到 U 模式
+
+
+// 初始化单个任务的 TaskContext（S 态上下文）
+static void task_cx_init(TaskContext *tcx, uintptr_t kstack_top)
+{
+    tcx->ra = (uintptr_t)__restore;    // __switch 切到它时，ret -> __restore 
+    tcx->sp = kstack_top;
+    for (int i = 0; i < 12; i++) {
+        tcx->s[i] = 0;
+    }
+}
+
+// 查找下一个 READY 的任务（简单 Round-Robin）
+static int find_next_task(void)
+{
+    size_t n = TASK_MANAGER.num_app;
+    if (n == 0) return -1;
+
+    size_t curr = TASK_MANAGER.current;
+    for (size_t offset = 1; offset <= n; offset++) {
+        size_t i = (curr + offset) % n;
+        if (TASK_MANAGER.tasks[i].status == TASK_READY) {
+            return (int)i;
+        }
+    }
+    return -1;  // 没有 READY 任务
+}
+
+// 对外接口：初始化所有任务
+void task_init(void)
+{
+    size_t n = app_num();
+    if (n > MAX_APP_NUM) n = MAX_APP_NUM;
+
+    TASK_MANAGER.num_app = n;
+    TASK_MANAGER.current = 0;
+
+    for (size_t i = 0; i < MAX_APP_NUM; i++) {
+        TASK_MANAGER.tasks[i].status = TASK_UNINIT;
+    }
+
+    for (size_t i = 0; i < n; i++) {
+        Task *t = &TASK_MANAGER.tasks[i];
+        t->status = TASK_READY;
+
+        // 1. 初始化 S 态 TaskContext
+        uintptr_t kstack_top = (uintptr_t)&KSTACK[i][0] + KSTACK_SIZE;
+        // 2. TrapContext 就放在内核栈顶往下挪一块,这样switch进入restore后sp就是TrapContext*
+        TrapContext *cx = (TrapContext *)(kstack_top - sizeof(TrapContext));
+
+        // 3. 初始化这份 TrapContext（设置 sepc=app入口，sstatus 切到 U 等）
+        uintptr_t user_sp = (uintptr_t)&USTACK[i][0] + USTACK_SIZE;
+        uintptr_t entry = app_base(i);
+        trap_cx_init(cx, entry , user_sp);
+
+        task_cx_init(&t->task_cx, (uintptr_t)cx);
+    }
+
+    k_puts("[kernel] task_init done\n");
+}
+
+// 对外接口：第一次运行任务（从启动内核上下文切换到任务 0）
+void task_run_first(void)
+{
+    if (TASK_MANAGER.num_app == 0) {
+        k_puts("[kernel] no apps, shutdown\n");
+        sbi_shutdown();
+        while (1) {}
+    }
+
+    size_t first = 0;
+    TASK_MANAGER.current = first;
+    TASK_MANAGER.tasks[first].status = TASK_RUNNING;
+
+    // 构造一个“假 current”，防止覆盖别的东西
+    TaskContext dummy = {0};
+
+    k_puts("[kernel] run_first_task -> task 0\n");
+
+    __switch(&dummy, &TASK_MANAGER.tasks[first].task_cx);
+
+    // 理论上不会回来
+    k_puts("[kernel] ERROR: task_run_first returned\n");
+    while (1) {}
+}
+
+// 当前任务的 TrapContext 指针
+TrapContext *task_current_trap_cx(void)
+{
+    Task *t = &TASK_MANAGER.tasks[TASK_MANAGER.current];
+    return (TrapContext *)(t->task_cx.sp);
+}
+
+// 当前任务 yield：保存 U 态上下文，然后切换到下一个 READY 任务
+void task_yield_current(TrapContext *cx)
+{
+    size_t curr = TASK_MANAGER.current;
+    Task *t_curr = &TASK_MANAGER.tasks[curr];
+
+    // 保存当前任务的 U 态寄存器
+    (void)cx; 
+
+    // 标记为 READY
+    t_curr->status = TASK_READY;
+
+    int next = find_next_task();
+    if (next < 0) {
+        // 没有其他 READY 的任务，就继续当前
+        t_curr->status = TASK_RUNNING;
+        return;
+    }
+    k_puts("switch to app:");
+    k_puthex(next);
+    k_puts("\n");
+    Task *t_next = &TASK_MANAGER.tasks[next];
+
+    TASK_MANAGER.current = (size_t)next;
+    t_next->status = TASK_RUNNING;
+
+    __switch(&t_curr->task_cx, &t_next->task_cx);
+    // 返回时，已经是“被切回来”的那个任务了
+}
+
+// 当前任务 exit：保存 U 态上下文，然后切到下一个 READY 任务，没有则关机
+void task_exit_current(TrapContext *cx)
+{
+    size_t curr = TASK_MANAGER.current;
+    Task *t_curr = &TASK_MANAGER.tasks[curr];
+
+    // 保存最后一次 U 态上下文（其实退出了也不会再用到）
+    (void)cx; 
+
+    // 标记为 EXITED
+    t_curr->status = TASK_EXITED;
+
+    int next = find_next_task();
+    if (next < 0) {
+        k_puts("[kernel] All applications completed. Shutdown.\n");
+        sbi_shutdown();
+        while (1) {}
+    }
+
+    Task *t_next = &TASK_MANAGER.tasks[next];
+
+    TASK_MANAGER.current = (size_t)next;
+    t_next->status = TASK_RUNNING;
+
+    __switch(&t_curr->task_cx, &t_next->task_cx);
+
+    // 理论上不会回来
+    k_puts("[kernel] ERROR: task_exit_current returned\n");
+    while (1) {}
+}

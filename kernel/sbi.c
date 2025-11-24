@@ -1,10 +1,11 @@
 /*sbi.c*/
 #include "sbi.h"
 #include "stdint.h"
+// 加上这个声明（你现在头文件里没有）
 struct sbiret sbi_ecall(int ext, int fid, unsigned long arg0,
-			unsigned long arg1, unsigned long arg2,
-			unsigned long arg3, unsigned long arg4,
-			unsigned long arg5)
+                        unsigned long arg1, unsigned long arg2,
+                        unsigned long arg3, unsigned long arg4,
+                        unsigned long arg5)
 {
 	struct sbiret ret;
 
@@ -37,4 +38,33 @@ struct sbiret sbi_ecall(int ext, int fid, unsigned long arg0,
 void sbi_console_putchar(int ch)
 {
 	sbi_ecall(SBI_EXT_0_1_CONSOLE_PUTCHAR, 0, ch, 0, 0, 0, 0, 0);
+}
+
+void sbi_shutdown(void)
+{
+    sbi_ecall(SBI_EXT_0_1_SHUTDOWN, 0, 0, 0, 0, 0, 0, 0);
+}
+
+
+void k_putc(char c) {
+    sbi_console_putchar(c);
+}
+
+void k_puts(const char *s) {
+    while (*s) k_putc(*s++);
+}
+
+void k_puthex(uintptr_t x) {
+
+    const char *hex = "0123456789abcdef";
+    k_puts("0x");
+    for (int i = (sizeof(uintptr_t)*2-1); i >= 0; i--) {
+        int v = (x >> (i*4)) & 0xf;
+        k_putc(hex[v]);
+    }
+}
+
+void sbi_set_timer(unsigned long stime_value) {
+    sbi_ecall(SBI_EXT_0_1_SET_TIMER, 0, stime_value,
+              0, 0, 0, 0, 0);
 }

@@ -13,6 +13,14 @@ void exit(int code)
     sys_exit(code);
 }
 
+
+void yield()
+{
+    sys_yield();
+}
+
+
+
 long puts(const char *s)
 {
     const char *p = s;

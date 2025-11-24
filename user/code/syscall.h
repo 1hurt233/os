@@ -4,5 +4,5 @@
 
 long sys_write(long fd, const void *buf, long len);
 void sys_exit(int code);
-
+void sys_yield(void);
 #endif

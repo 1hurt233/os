@@ -27,6 +27,17 @@ struct sbiret {
 	long value;
 };
 
-void sbi_console_putchar(int ch);
+// 加上这个声明
+struct sbiret sbi_ecall(int ext, int fid, unsigned long arg0,
+                        unsigned long arg1, unsigned long arg2,
+                        unsigned long arg3, unsigned long arg4,
+                        unsigned long arg5);
 
+void sbi_console_putchar(int ch);
+void sbi_shutdown(void);
+void k_putc(char c);
+void k_puts(const char *s);
+void k_puthex(unsigned long int x);
+
+void sbi_set_timer(unsigned long stime_value);
 #endif  

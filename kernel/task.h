@@ -1,0 +1,51 @@
+// kernel/task.h
+#pragma once
+#include <stdint.h>
+#include <stddef.h>
+#include "trap.h"   // TrapContext
+#include "app.h"    // app_num / app_base
+
+typedef struct {
+    uint64_t ra;
+    uint64_t sp;
+    uint64_t s[12];     // s0..s11
+} TaskContext;
+
+// 任务状态
+typedef enum {
+    TASK_UNINIT = 0,
+    TASK_READY,
+    TASK_RUNNING,
+    TASK_EXITED,
+} TaskStatus;
+
+// 单个任务控制块
+typedef struct {
+    TaskStatus  status;
+    TaskContext task_cx;    // S 态内核上下文
+} Task;
+
+// 任务管理器
+typedef struct {
+    size_t num_app;
+    size_t current;         // 当前正在运行的任务 id
+    Task   tasks[MAX_APP_NUM];
+} TaskManager;
+
+// 全局任务管理器
+extern TaskManager TASK_MANAGER;
+
+// 初始化所有任务：根据 app_num/app_base 填充 TASK_MANAGER
+void task_init(void);
+
+// 启动第一个任务（从内核“启动上下文”切到第 0 个任务）
+void task_run_first(void);
+
+// 当前任务 yield（sys_yield）
+void task_yield_current(TrapContext *cx);
+
+// 当前任务 exit（sys_exit）
+void task_exit_current(TrapContext *cx);
+
+// 获取当前任务的 TrapContext 指针（trap_return 用）
+TrapContext *task_current_trap_cx(void);

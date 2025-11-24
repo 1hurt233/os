@@ -40,6 +40,22 @@ static inline uint64_t r_stval(void) {
     return x;
 }
 
+static inline uint64_t r_sie(void) {
+    uint64_t x;
+    __asm__ volatile("csrr %0, sie" : "=r"(x));
+    return x;
+}
+
+static inline void w_sie(uint64_t x) {
+    __asm__ volatile("csrw sie, %0" :: "r"(x));
+}
+
+static inline uint64_t r_time(void) {
+    uint64_t x;
+    __asm__ volatile("rdtime %0" : "=r"(x));
+    return x;
+}
+
 static inline void w_sscratch(uint64_t x) {
     __asm__ volatile("csrw sscratch, %0" :: "r"(x));
 }

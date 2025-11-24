@@ -18,34 +18,37 @@ CFLAGS  = $(ARCH) -mcmodel=medany \
 
 ASFLAGS = $(ARCH) -mcmodel=medany -nostdlib -ffreestanding
 
-# --------- 源文件 ---------
-SRCS_C  = \
+# --------- COMMON 源文件（所有 app 都会链接这些） ---------
+COMMON_C = \
 	$(SRC_DIR)/clear_bss.c \
 	$(SRC_DIR)/syscall.c \
-	$(SRC_DIR)/userlib.c \
-	$(SRC_DIR)/hello.c
+	$(SRC_DIR)/userlib.c
 
-SRCS_S  = \
+COMMON_S = \
 	$(SRC_DIR)/entry.S
 
-# 把 code/*.c / *.S 变成 target/*.o
-OBJS = $(SRCS_C:$(SRC_DIR)/%.c=$(OUT_DIR)/%.o) \
-       $(SRCS_S:$(SRC_DIR)/%.S=$(OUT_DIR)/%.o)
+COMMON_OBJS = \
+	$(COMMON_C:$(SRC_DIR)/%.c=$(OUT_DIR)/%.o) \
+	$(COMMON_S:$(SRC_DIR)/%.S=$(OUT_DIR)/%.o)
 
-# 最终输出文件名
-ELF = $(OUT_DIR)/app.elf
-BIN = $(OUT_DIR)/app.bin
+# --------- 查找所有 appX.c ---------
+APP_SRCS  = $(wildcard $(SRC_DIR)/app*.c)
+APP_NAMES = $(notdir $(APP_SRCS:.c=))        # app0 app1 app2 ...
+APP_ELFS  = $(APP_NAMES:%=$(OUT_DIR)/%.elf)
+APP_BINS  = $(APP_NAMES:%=$(OUT_DIR)/%.bin)
 
-# 默认目标：生成 bin
-all: $(BIN)
+# 默认：生成所有 appX.bin
+all: $(APP_BINS)
 
-# --------- 链接 ELF ---------
-$(ELF): $(OBJS) $(SRC_DIR)/linker.ld
+# --------- 每个 appX.elf：由 appX.o + 公共对象链接 ---------
+$(OUT_DIR)/%.elf: $(OUT_DIR)/%.o $(COMMON_OBJS)
 	@mkdir -p $(OUT_DIR)
-	$(CC) $(CFLAGS) -Wl,-nostdlib -Wl,-static -T $(SRC_DIR)/linker.ld -o $@ $(OBJS)
+	$(CC) $(CFLAGS) -nostdlib -static \
+		-T $(SRC_DIR)/linker.ld \
+		-o $@ $(OUT_DIR)/$*.o $(COMMON_OBJS)
 
-# --------- ELF 转 bin ---------
-$(BIN): $(ELF)
+# --------- appX.elf → appX.bin ---------
+$(OUT_DIR)/%.bin: $(OUT_DIR)/%.elf
 	$(OBJCOPY) -O binary $< $@
 
 # --------- 编译 C ---------

@@ -23,13 +23,17 @@ LDFLAGS = $(ARCH) -mcmodel=medany -nostdlib -ffreestanding -T $(SRC_DIR)/os.ld \
 SRCS_ASM = \
 	$(SRC_DIR)/entry.S \
 	$(SRC_DIR)/trap_entry.S \
-	$(SRC_DIR)/link_app.S 
+	$(SRC_DIR)/link_app.S \
+	$(SRC_DIR)/switch.S
 
 SRCS_C = \
     $(SRC_DIR)/sbi.c \
-    $(SRC_DIR)/batch.c \
+    $(SRC_DIR)/app.c \
     $(SRC_DIR)/trap.c \
-    $(SRC_DIR)/main.c
+    $(SRC_DIR)/main.c \
+	$(SRC_DIR)/task.c \
+	$(SRC_DIR)/mem.c \
+	$(SRC_DIR)/timer.c
 
 
 # 把 kernel/*.c, *.S 变成 target/*.o

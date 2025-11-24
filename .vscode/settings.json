@@ -1,6 +1,7 @@
 {
     "files.associations": {
         "sbi.h": "c",
-        "stdint.h": "c"
+        "stdint.h": "c",
+        "app.h": "c"
     }
 }
