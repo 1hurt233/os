@@ -20,7 +20,6 @@ ASFLAGS = $(ARCH) -mcmodel=medany -nostdlib -ffreestanding
 
 # --------- COMMON 源文件（所有 app 都会链接这些） ---------
 COMMON_C = \
-	$(SRC_DIR)/clear_bss.c \
 	$(SRC_DIR)/syscall.c \
 	$(SRC_DIR)/userlib.c
 
@@ -38,7 +37,7 @@ APP_ELFS  = $(APP_NAMES:%=$(OUT_DIR)/%.elf)
 APP_BINS  = $(APP_NAMES:%=$(OUT_DIR)/%.bin)
 
 # 默认：生成所有 appX.bin
-all: $(APP_BINS)
+all: $(APP_BINS) $(APP_ELFS)
 
 # --------- 每个 appX.elf：由 appX.o + 公共对象链接 ---------
 $(OUT_DIR)/%.elf: $(OUT_DIR)/%.o $(COMMON_OBJS)

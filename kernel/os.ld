@@ -28,4 +28,7 @@ SECTIONS
 		*(COMMON)				
 	} >ram
 
+	/* 内核镜像结束地址 */
+    PROVIDE(_ekernel = .);
+
 }

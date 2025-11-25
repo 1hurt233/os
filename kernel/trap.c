@@ -24,6 +24,12 @@ void trap_init(void)
     w_sscratch(0);
 
     k_puts("[trap] stvec set\n");
+
+
+     // 打开 S 模式访问 U 页的权限（SUM 位，bit 18）
+    uint64_t sstatus = r_sstatus();
+    sstatus |= (1UL << 18);   // SUM = 1
+    w_sstatus(sstatus);
 }
 
 
@@ -42,15 +48,9 @@ void trap_handler(TrapContext *cx)
     uint64_t scause = r_scause(); //scause 描述 Trap 的原因
     uint64_t stval  = r_stval();  //stval  给出 Trap 附加信息
     uint64_t sepc   = cx->sepc;
-        k_puts("TRAP scause=");
-        k_puthex(scause);
-        k_puts(" stval=");
-        k_puthex(stval);
-        k_puts(" sepc=");
-        k_puthex(sepc);
-        k_putc('\n');
     uint64_t cause_code = scause & ((1ULL << 63) - 1);
     int is_interrupt = (scause >> 63) != 0;
+
 
         // 1. S 模式时钟中断：中断 = 1, code = 5
     if (is_interrupt && cause_code == 5) {
@@ -75,7 +75,7 @@ void trap_handler(TrapContext *cx)
             uint64_t fd   = cx->x[10];       // a0
             uint64_t buf  = cx->x[11];       // a1
             uint64_t len  = cx->x[12];       // a2
-
+            
             if (fd == 1) {   // stdout
                 const char *p = (const char *)buf;
                 for (uint64_t i = 0; i < len; i++) {
@@ -99,11 +99,25 @@ void trap_handler(TrapContext *cx)
 
         } else {
             // 未实现的 syscall
+        k_puts("TRAP scause=");
+        k_puthex(scause);
+        k_puts(" stval=");
+        k_puthex(stval);
+        k_puts(" sepc=");
+        k_puthex(sepc);
+        k_putc('\n');
             k_puts("unknown syscall");
             while (1) {}
         }
     } else {
         // 其他 trap，先简单打印然后死循环
+        k_puts("TRAP scause=");
+        k_puthex(scause);
+        k_puts(" stval=");
+        k_puthex(stval);
+        k_puts(" sepc=");
+        k_puthex(sepc);
+        k_putc('\n');
         k_puts("else TRAP");
         while (1) {}
 

@@ -1,7 +1,18 @@
+        .section .rodata
+.Lmsg_alltraps_sscratch:
+    .string "[dbg] __alltraps: sscratch = "
+.Lmsg_alltraps_sp:
+    .string "[dbg] __alltraps: sp       = "
+.Lnewline:
+    .string "\n"
+
     .section .text
     .align 2
     .globl __alltraps
     .globl __restore
+
+    .extern k_puts
+    .extern k_puthex
 
 /* 统一的 S 态 trap 入口 */
 __alltraps:
@@ -10,14 +21,17 @@ __alltraps:
     #   sscratch= 内核栈 (我们事先在 __restore 里设置好的)
     #
     # 先交换 sp / sscratch，拿回内核栈
+
     csrrw   sp, sscratch, sp
+
+
+
+
     # 现在：
     #   sp      = 内核栈
     #   sscratch= 用户栈
 
-    # 在内核栈上为 TrapContext 腾 34*8 字节空间：
-    # 32 个通用寄存器 + sstatus + sepc
-    addi    sp, sp, -(34*8)
+
 
     # 保存通用寄存器到 TrapContext.x[]
     # x0 一般不用保存，这里为了对齐结构，直接存一下（始终为 0）
@@ -73,6 +87,8 @@ __alltraps:
     
 __restore:
 
+
+
     # 这里 sp = TrapContext*
     # 恢复 sstatus / sepc / 用户栈指针（到 sscratch）
     ld      t0, 32*8(sp)      # sstatus
@@ -81,6 +97,10 @@ __restore:
     csrw    sstatus, t0
     csrw    sepc,    t1
     csrw    sscratch, t2      # 让 sscratch = 用户栈
+
+
+
+
 
     # 恢复通用寄存器（除了 x2，我们通过 sscratch 传递）
     ld      x0,  0*8(sp)
@@ -116,14 +136,18 @@ __restore:
     ld      x30, 30*8(sp)
     ld      x31, 31*8(sp)
 
-    # 弹出 TrapContext
-    addi    sp, sp, 34*8   # 回到“内核栈顶”
+
 
     # 再次交换 sp / sscratch：
     #   现在：sp      = 内核栈
     #        sscratch= 用户栈
     #   交换后：sp      = 用户栈（即 x2）
     #          sscratch= 内核栈
+
+
+
     csrrw   sp, sscratch, sp
+
+   
 
     sret

@@ -56,6 +56,28 @@ static inline uint64_t r_time(void) {
     return x;
 }
 
+/* 修改satp以开启分页机制 */
+
+/* 4 MODE + 16 ASID + 44 PPN    63->0 
+
+MODE = 8 开启分页  39位虚拟地址 -> MMU -> 56位物理地址
+
+*/
+static inline uint64_t r_satp(void) {
+    uint64_t x;
+    __asm__ volatile("csrr %0, satp" : "=r"(x));
+    return x;
+}
+
+static inline void w_satp(uint64_t x) {
+    __asm__ volatile("csrw satp, %0" :: "r"(x));
+}
+
+/* 新增：刷新 TLB */
+static inline void sfence_vma(void) {
+    __asm__ volatile("sfence.vma zero, zero" ::: "memory");
+}
+
 static inline void w_sscratch(uint64_t x) {
     __asm__ volatile("csrw sscratch, %0" :: "r"(x));
 }

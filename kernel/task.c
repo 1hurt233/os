@@ -13,7 +13,6 @@ TaskManager TASK_MANAGER;
 // 为每个任务分配一个内核栈
 static uint8_t KSTACK[MAX_APP_NUM][KSTACK_SIZE];
 
-static uint8_t USTACK[MAX_APP_NUM][USTACK_SIZE];
 
 // __switch 和 __restore 来自汇编
 extern void __switch(TaskContext *current, TaskContext *next);
@@ -94,7 +93,7 @@ void task_init(void)
         TrapContext *cx = (TrapContext *)(kstack_top - sizeof(TrapContext));
 
         // 3. 初始化这份 TrapContext（设置 sepc=app入口，sstatus 切到 U 等）
-        uintptr_t user_sp = (uintptr_t)&USTACK[i][0] + USTACK_SIZE;
+        uintptr_t user_sp = app_base(i) + APP_SIZE_LIMIT;
         uintptr_t entry = app_base(i);
         trap_cx_init(cx, entry , user_sp);
 

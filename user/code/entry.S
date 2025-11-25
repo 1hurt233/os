@@ -5,8 +5,6 @@ _start:
     /* 这里简单假设栈已经由 OS 设置好了
        如果要自己设栈，可以 la sp, SOME_STACK_TOP */
 
-    /* clear_bss(); */
-    call clear_bss
 
     /* int code = main(); */
     call main
