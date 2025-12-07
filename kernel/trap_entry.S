@@ -1,37 +1,15 @@
-        .section .rodata
-.Lmsg_alltraps_sscratch:
-    .string "[dbg] __alltraps: sscratch = "
-.Lmsg_alltraps_sp:
-    .string "[dbg] __alltraps: sp       = "
-.Lnewline:
-    .string "\n"
 
-    .section .text
+    .section .text.trampoline
     .align 2
     .globl __alltraps
     .globl __restore
 
-    .extern k_puts
-    .extern k_puthex
-
 /* 统一的 S 态 trap 入口 */
 __alltraps:
-    # 进入这里时：
-    #   sp      = 用户栈 (U 模式)
-    #   sscratch= 内核栈 (我们事先在 __restore 里设置好的)
-    #
-    # 先交换 sp / sscratch，拿回内核栈
 
     csrrw   sp, sscratch, sp
 
-
-
-
-    # 现在：
-    #   sp      = 内核栈
-    #   sscratch= 用户栈
-
-
+# now sp->*TrapContext in user space, sscratch->user stack
 
     # 保存通用寄存器到 TrapContext.x[]
     # x0 一般不用保存，这里为了对齐结构，直接存一下（始终为 0）
@@ -78,15 +56,30 @@ __alltraps:
     csrr    t2, sscratch
     sd      t2, 2*8(sp)
 
-    # 把 TrapContext* 作为 a0 传给 C 的 trap_handler
-    mv      a0, sp
-    call    trap_handler
+    # load kernel_satp into t0
+    ld t0, 34*8(sp)
+    # load trap_handler into t1
+    ld t1, 35*8(sp)
+    # move to kernel_sp
+    ld sp, 36*8(sp)
+    # switch to kernel space
+    csrw satp, t0
+    sfence.vma
+    # jump to trap_handler
+    jr t1
 
 
 
     
 __restore:
+    # a0: *TrapContext in user space(Constant); a1: user space token
 
+    csrw satp, a1
+    sfence.vma
+    csrw sscratch, a0
+    mv sp, a0
+
+    # now sp points to TrapContext in user space, start restoring based on it
 
 
     # 这里 sp = TrapContext*

@@ -1,3 +1,15 @@
 qemu-system-riscv64 -machine virt -nographic -bios opensbi.bin -device loader,file=target/os.bin,addr=0x80200000
 
 
+gdb-multiarch target/os.elf
+
+set architecture riscv:rv64
+
+target remote :1234
+
+info registers
+info all-registers
+info reg ra sp pc sstatus sepc satp sscratch
+layout asm
+
+x/10i $pc

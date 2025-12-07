@@ -140,6 +140,7 @@ void pt_map(PageTable *pt, uintptr_t va, uintptr_t pa, uint64_t flags)
 
 /* ------------  内核页表构建 & 启用分页 ------------ */
 //给内核创建一个 Sv39 根页表，并把一段物理内存做“VA = PA”的恒等映射
+extern char strampoline[];
 void kernel_pagetable_init(PageTable *pt)
 {
     // 分配一个根页表
@@ -167,6 +168,13 @@ void kernel_pagetable_init(PageTable *pt)
         pt_map(pt, pa, pa, flags);
     }
 
+        // 2. 专门映射 trampoline：VA=TRAMPOLINE, PA=strampoline 所在页
+    uintptr_t tramp_pa = (uintptr_t)strampoline & ~(PAGE_SIZE - 1);
+    uintptr_t tramp_va = TRAMPOLINE;
+
+    pt_map(pt, tramp_va, tramp_pa,
+                  PTE_R | PTE_X | PTE_V);  // U bit 清零（用户不能直接执行）
+
     k_puts("[mmu] kernel pagetable init done\n");
 }
 
@@ -179,4 +187,83 @@ void mmu_enable(PageTable *pt)
     sfence_vma();
 
     k_puts("[mmu] Sv39 enabled\n");
+}
+
+// 假设 Sv39 PPN 只有 44 bits
+uint64_t make_satp(PageTable *pt) {
+    uint64_t ppn = pt->root_ppn & ((1ULL << 44) - 1);
+    // MODE=8(Sv39), ASID=0, PPN=ppn
+    return (8ULL << 60) | ppn;
+}
+
+/* ---- app 镜像信息，按你自己的方式实现 ---- */
+
+// 这些函数需要你按自己内存布局实现
+extern uint8_t _app_bin_start[];  // 所有 app 镜像打包在一起的起始
+extern uint8_t _app_bin_end[];
+extern uint64_t _num_app;
+extern uint64_t _app_start[];     // 每个 app 在镜像里的偏移等（只示意）
+
+static uintptr_t app_image_start_pa(int app_id) {
+    // 这里仅示意：假设 _app_start[app_id] 是偏移
+    return (uintptr_t)_app_bin_start + _app_start[app_id];
+}
+
+static size_t app_image_size(int app_id) {
+    // 假设 _app_start[i+1] - _app_start[i] 是长度
+    if (app_id + 1 < (int)_num_app) {
+        return _app_start[app_id + 1] - _app_start[app_id];
+    } else {
+        return (uintptr_t)_app_bin_end - (uintptr_t)_app_bin_start - _app_start[app_id];
+    }
+}
+
+/* ---- 地址空间布局常量 ---- */
+
+#define USER_CODE_START    0x00400000UL         // app 代码 VA
+#define USER_STACK_TOP     0x00800000UL
+#define USER_STACK_SIZE    (0x10000UL)          // 64KB
+
+void user_pagetable_build(int app_id, PageTable *pt,
+                          TrapContext **trap_cx, uint64_t *satp) {
+    extern char strampoline[];
+
+    uintptr_t root_pa = alloc_frame();
+    k_memset((void *)root_pa, 0, PAGE_SIZE);
+    pt->root_ppn = root_pa >> 12;
+
+    // 映射 trampoline
+    uintptr_t tramp_pa = (uintptr_t)strampoline & ~(PAGE_SIZE - 1);
+    pt_map(pt, TRAMPOLINE, tramp_pa, PTE_R | PTE_X | PTE_V);
+
+    // 映射用户代码区（不同 app 分区）
+    uintptr_t app_pa = APP_BASE_ADDRESS + app_id * APP_SIZE_LIMIT;
+    for (uintptr_t off = 0; off < APP_SIZE_LIMIT; off += PAGE_SIZE)
+        pt_map(pt, 0x00400000 + off, app_pa + off, PTE_R | PTE_W | PTE_X | PTE_U | PTE_V);
+
+    // 映射用户栈
+    for (uintptr_t va = 0x00800000 - 0x10000; va < 0x00800000; va += PAGE_SIZE)
+        pt_map(pt, va, alloc_frame(), PTE_R | PTE_W | PTE_U | PTE_V);
+
+    // TrapContext 一页
+    uintptr_t trap_pa = alloc_frame();
+    pt_map(pt, TRAP_CONTEXT, trap_pa, PTE_R | PTE_W | PTE_U | PTE_V);
+    *trap_cx = (TrapContext *)trap_pa;
+
+    *satp = make_satp(pt);
+}
+
+
+// 把用户态虚拟地址 va，从用户页表 pt 映射到“内核能访问的虚拟地址”
+// 这里因为内核页表对物理内存做了恒等映射（va == pa），
+// 所以：kernel_va = pa = (ppn << 12) | (va & 0xfff)
+uintptr_t user_va_to_kva(PageTable *pt, uintptr_t va)
+{
+    pte_t *pte = walk_create(pt, va);
+    if (!pte || !(*pte & PTE_V)) {
+        return 0;
+    }
+    uintptr_t pa = (pte_ppn(*pte) << 12) | (va & 0xFFF);
+    // 内核页表是恒等映射，所以可以直接把 pa 当作 kernel VA 用
+    return pa;
 }

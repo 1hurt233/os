@@ -6,6 +6,7 @@
 #include "task.h"
 #include "timer.h" 
 
+
 extern void __alltraps(void); //从汇编导入__alltraps地址
 extern void __restore(void);
 
@@ -41,10 +42,81 @@ void enable_timer_interrupt(void)
     w_sie(sie);
 }
 
+extern char strampoline[];
 
+void trap_return() {
 
-void trap_handler(TrapContext *cx)
+    uintptr_t user_satp = current_user_token();
+    uintptr_t trap_cx_va = TRAP_CONTEXT;      // app 页里的 trap context VA
+    // 计算 trampoline 里的 __restore 虚拟地址（按你自己的链接脚本来）
+    uintptr_t restore_va =  TRAMPOLINE  + (uintptr_t)__restore - (uintptr_t)strampoline;
+
+    // 用裸汇编：
+    asm volatile(
+        "mv a0, %1\n"      // a0 = trap_cx_va
+        "mv a1, %2\n"      // a1 = user_satp
+        "fence.i\n"
+        "jr %0\n"          // 跳到 trampoline 里的 __restore
+        :
+        : "r"(restore_va), // %0
+          "r"(trap_cx_va), // %1
+          "r"(user_satp)   // %2
+        : "a0", "a1", "memory"
+    );
+}
+
+uint64_t sys_write(uint64_t fd, uint64_t buf, uint64_t len)
 {
+    if (fd != 1) {
+        // 只支持 stdout
+        return -1;
+    }
+
+    PageTable *upt = current_user_pagetable();
+    if (upt == NULL) {
+        return -1;
+    }
+
+    uintptr_t uva    = (uintptr_t)buf;  // 用户虚拟地址
+    uint64_t  remain = len;
+    uint64_t   written = 0;
+
+    while (remain > 0) {
+        // 当前 uva 在页内的偏移
+        uintptr_t page_off = uva & (PAGE_SIZE - 1);
+        uintptr_t chunk = PAGE_SIZE - page_off;
+        if (chunk > remain) {
+            chunk = remain;
+        }
+
+        // 把这一页的起始地址翻译成 kernel VA
+        uintptr_t kva = user_va_to_kva(upt, uva);
+        if (kva == 0) {
+            // 用户传了坏指针
+            break;
+        }
+
+        char *p = (char *)kva;
+
+        // 打印这一段
+        for (uintptr_t i = 0; i < chunk; i++) {
+            sbi_console_putchar(p[i]);
+        }
+
+        uva    += chunk;
+        remain -= chunk;
+        written += chunk;
+    }
+
+    return written;   // 和 Linux 一样，返回实际写入长度
+}
+
+void trap_handler(void)
+{
+
+    TrapContext *cx = task_current_trap_cx(); 
+
+
     uint64_t scause = r_scause(); //scause 描述 Trap 的原因
     uint64_t stval  = r_stval();  //stval  给出 Trap 附加信息
     uint64_t sepc   = cx->sepc;
@@ -58,14 +130,11 @@ void trap_handler(TrapContext *cx)
         set_next_trigger();
 
         // 抢占当前任务，切换到下一个 READY 任务
-        task_yield_current(cx);
+        task_yield_current();
 
         // 注意：task_yield_current 内部会 __switch 到下一个任务，
         // 然后通过 __restore 直接回到用户态，不会再回到这里。
-        return;
-    }
-
-    if (!is_interrupt && cause_code == 8) {  // 8: Env call from U-mode
+    }else if (!is_interrupt && cause_code == 8) {  // 8: Env call from U-mode
         // 下一条指令
         cx->sepc += 4;
 
@@ -75,13 +144,7 @@ void trap_handler(TrapContext *cx)
             uint64_t fd   = cx->x[10];       // a0
             uint64_t buf  = cx->x[11];       // a1
             uint64_t len  = cx->x[12];       // a2
-            
-            if (fd == 1) {   // stdout
-                const char *p = (const char *)buf;
-                for (uint64_t i = 0; i < len; i++) {
-                    sbi_console_putchar(p[i]);
-                }
-            }
+            uint64_t ret = sys_write(fd , buf ,len);
             cx->x[10] = len; // 返回值放 a0
 
         } else if (syscall_id == SYSCALL_EXIT) {
@@ -122,4 +185,6 @@ void trap_handler(TrapContext *cx)
         while (1) {}
 
     }
+
+    trap_return();
 }

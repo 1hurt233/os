@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include "trap.h"   // TrapContext
 #include "app.h"    // app_num / app_base
+#include "mmu.h" 
 
 typedef struct {
     uint64_t ra;
@@ -23,6 +24,13 @@ typedef enum {
 typedef struct {
     TaskStatus  status;
     TaskContext task_cx;    // S 态内核上下文
+
+        // 新增字段：
+    PageTable user_pt;     // 这个任务的用户页表
+    uint64_t  user_satp;   // 应用地址空间的 satp token
+
+    TrapContext *trap_cx;  // 内核视角下 TrapContext 的指针（物理地址）
+    uintptr_t   kstack_top;// 这个 task 的内核栈顶 VA
 } Task;
 
 // 任务管理器
@@ -36,16 +44,20 @@ typedef struct {
 extern TaskManager TASK_MANAGER;
 
 // 初始化所有任务：根据 app_num/app_base 填充 TASK_MANAGER
-void task_init(void);
+void task_init(PageTable *pt);
 
 // 启动第一个任务（从内核“启动上下文”切到第 0 个任务）
 void task_run_first(void);
 
 // 当前任务 yield（sys_yield）
-void task_yield_current(TrapContext *cx);
+void task_yield_current();
 
 // 当前任务 exit（sys_exit）
 void task_exit_current(TrapContext *cx);
 
 // 获取当前任务的 TrapContext 指针（trap_return 用）
 TrapContext *task_current_trap_cx(void);
+
+PageTable *current_user_pagetable(void);
+uint64_t   current_user_token(void);
+

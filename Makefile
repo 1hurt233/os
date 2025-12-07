@@ -70,3 +70,15 @@ $(OUT_DIR)/%.o: $(SRC_DIR)/%.S
 .PHONY: clean
 clean:
 	rm -rf $(OUT_DIR)/*.o $(OUT_DIR)/os.elf $(OUT_DIR)/os.bin
+
+
+run:
+	qemu-system-riscv64 -machine virt -nographic -bios opensbi.bin -device loader,file=target/os.bin,addr=0x80200000
+
+debug:
+	qemu-system-riscv64 \
+  -machine virt \
+  -nographic \
+  -bios opensbi.bin \
+  -kernel target/os.elf \
+  -S -s

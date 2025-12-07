@@ -1,6 +1,7 @@
 // kernel/mmu.h
 #pragma once
 #include <stdint.h>
+#include "trap.h"
 
 #define PAGE_SIZE      0x1000UL      // 4 KiB
 #define PT_ENTRIES     512           // 每级页表 512 项
@@ -31,3 +32,11 @@ void mmu_enable(PageTable *pt);
 
 // 低层接口：在 pt 中插入 VA->PA 的映射 (flags 包含 R/W/X/V/U 等)
 void pt_map(PageTable *pt, uintptr_t va, uintptr_t pa, uint64_t flags);
+
+// 计算 satp = MODE(8,Sv39) | PPN
+uint64_t make_satp(PageTable *pt);
+
+// 为 app_id 构建用户地址空间页表；把一些关键信息返回出来
+void user_pagetable_build(int app_id, PageTable *pt, TrapContext **trap_cx, uint64_t *satp);
+
+uintptr_t user_va_to_kva(PageTable *pt, uintptr_t va);

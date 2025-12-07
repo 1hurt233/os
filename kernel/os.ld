@@ -8,8 +8,15 @@ MEMORY
 SECTIONS
 {
 	.text : {
-		*(.text .text.*)	
-	} >ram
+        *(.text.entry)  /* 启动入口 */
+
+        . = ALIGN(0x1000);
+        strampoline = .;
+        *(.text.trampoline)   /* 这里装 __alltraps/__restore */
+
+        . = ALIGN(0x1000);
+        *(.text .text.*)
+    }
 
 	.rodata : {
 		*(.rodata .rodata.*)   
