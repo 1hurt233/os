@@ -2,6 +2,8 @@
 #define __USERLIB_H__
 
 #include <stddef.h>
+#include <stdint.h>
+#include "syscall.h"
 
 /*=========  系统调用封装（对外接口） ===========*/
 
@@ -14,6 +16,8 @@ void exit(int code);
 
 
 long puts(const char *s);
+long get_time(TimeVal *tv);
+void yield(void);
 
 
 

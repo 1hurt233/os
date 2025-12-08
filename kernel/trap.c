@@ -14,7 +14,38 @@ enum {
     SYSCALL_WRITE = 64,
     SYSCALL_EXIT  = 93,
     SYSCALL_YIELD = 124,
+    SYSCALL_GETTIME = 169,
 };
+
+static int copy_to_user(PageTable *upt,
+                        uintptr_t u_dst,
+                        const void *k_src,
+                        size_t len)
+{
+    const uint8_t *ks = (const uint8_t *)k_src;
+    size_t remain = len;
+
+    while (remain > 0) {
+        uintptr_t page_off = u_dst & (PAGE_SIZE - 1);
+        size_t chunk = PAGE_SIZE - page_off;
+        if (chunk > remain) chunk = remain;
+
+        uintptr_t kva = user_va_to_kva(upt, u_dst);
+        if (kva == 0) {
+            return -1;  // 用户地址无效/不可写
+        }
+
+        uint8_t *dst = (uint8_t *)kva;
+        for (size_t i = 0; i < chunk; i++) {
+            dst[i] = ks[i];
+        }
+
+        ks     += chunk;
+        u_dst  += chunk;
+        remain -= chunk;
+    }
+    return 0;
+}
 
 void trap_init(void)
 {
@@ -48,7 +79,7 @@ void trap_return() {
 
     uintptr_t user_satp = current_user_token();
     uintptr_t trap_cx_va = TRAP_CONTEXT;      // app 页里的 trap context VA
-    // 计算 trampoline 里的 __restore 虚拟地址（按你自己的链接脚本来）
+    // 计算 trampoline 里的 __restore 虚拟地址
     uintptr_t restore_va =  TRAMPOLINE  + (uintptr_t)__restore - (uintptr_t)strampoline;
 
     // 用裸汇编：
@@ -111,6 +142,35 @@ uint64_t sys_write(uint64_t fd, uint64_t buf, uint64_t len)
     return written;   // 和 Linux 一样，返回实际写入长度
 }
 
+
+typedef struct {
+    uint64_t sec;
+    uint64_t usec;
+} TimeVal;
+int64_t sys_get_time(uint64_t ts_u, uint64_t tz)
+{
+    (void)tz;
+
+    PageTable *upt = current_user_pagetable();
+    if (!upt) {
+        return -1;
+    }
+
+    // 计算当前时间（这里假设有 get_time_us）
+    uint64_t usec_total = get_time_us();   // 或者先 ms 再换算
+    TimeVal tv;
+    tv.sec  = usec_total / 1000000ull;
+    tv.usec = usec_total % 1000000ull;
+
+    // 把 tv 拷贝到用户空间 ts 指针位置
+    if (copy_to_user(upt, ts_u, &tv, sizeof(TimeVal)) < 0) {
+        return -1;
+    }
+    return 0;
+}
+
+
+
 void trap_handler(void)
 {
 
@@ -145,7 +205,7 @@ void trap_handler(void)
             uint64_t buf  = cx->x[11];       // a1
             uint64_t len  = cx->x[12];       // a2
             uint64_t ret = sys_write(fd , buf ,len);
-            cx->x[10] = len; // 返回值放 a0
+            cx->x[10] = ret; // 返回值放 a0
 
         } else if (syscall_id == SYSCALL_EXIT) {
 
@@ -159,6 +219,12 @@ void trap_handler(void)
             k_puts("[kernel] sys_yield -> task_yield_current\n");
             task_yield_current(cx);
             // 调度完之后，当前任务被切回来，返回它的 TrapContext
+
+        } else if (syscall_id == SYSCALL_GETTIME) {
+            uint64_t ts_u = cx->x[10];   // a0 -> struct TimeVal*
+            uint64_t tz   = cx->x[11];   // a1 -> 未使用
+            int64_t ret = sys_get_time(ts_u, tz);
+            cx->x[10] = (uint64_t)ret;
 
         } else {
             // 未实现的 syscall

@@ -2,7 +2,15 @@
 #ifndef __SYSCALL_H__
 #define __SYSCALL_H__
 
+#include <stdint.h>
+
+typedef struct {
+    uint64_t sec;
+    uint64_t usec;
+} TimeVal;
+
 long sys_write(long fd, const void *buf, long len);
 void sys_exit(int code);
 void sys_yield(void);
+long sys_get_time(TimeVal *tv, long tz);
 #endif

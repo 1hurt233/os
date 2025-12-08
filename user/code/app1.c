@@ -2,7 +2,7 @@
 #include "userlib.h"   /* 声明 write/exit/puts/yield */
 
 int main() {
-    for (int i = 0; i < 10000; i++) {
+    for (int i = 0; i < 5000; i++) {
         puts("B");
         // sys_yield();
     }

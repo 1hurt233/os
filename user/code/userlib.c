@@ -1,6 +1,6 @@
 /* user/userlib.c */
 #include <stddef.h>
-#include "syscall.h"   /* 自己写个头文件声明上面的 sys_* */
+#include "userlib.h"
 
 long write(long fd, const void *buf, size_t len)
 {
@@ -13,13 +13,15 @@ void exit(int code)
     sys_exit(code);
 }
 
-
 void yield()
 {
     sys_yield();
 }
 
-
+long get_time(TimeVal *tv)
+{
+    return sys_get_time(tv, 0);
+}
 
 long puts(const char *s)
 {

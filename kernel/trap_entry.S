@@ -76,7 +76,6 @@ __restore:
 
     csrw satp, a1
     sfence.vma
-    csrw sscratch, a0
     mv sp, a0
 
     # now sp points to TrapContext in user space, start restoring based on it
@@ -132,7 +131,7 @@ __restore:
 
 
     # 再次交换 sp / sscratch：
-    #   现在：sp      = 内核栈
+    #   现在：sp      = TrapContext
     #        sscratch= 用户栈
     #   交换后：sp      = 用户栈（即 x2）
     #          sscratch= 内核栈
