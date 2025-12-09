@@ -5,6 +5,8 @@
 #include "trap.h"   // TrapContext
 #include "app.h"    // app_num / app_base
 #include "mmu.h" 
+#include "fs.h"
+#define MAX_FD 32   // 每个进程最多 32 个 fd，够用就行
 
 typedef struct {
     uint64_t ra;
@@ -21,7 +23,7 @@ typedef enum {
 } TaskStatus;
 
 // 单个任务控制块
-typedef struct {
+typedef struct Task {
     TaskStatus  status;
     TaskContext task_cx;    // S 态内核上下文
 
@@ -35,6 +37,8 @@ typedef struct {
     int         pid;          // 本进程 PID
     int         parent_pid;   // 父进程 PID（没有父亲时可设为 -1）
     int         exit_code;    // 退出码
+
+    struct File *fd_table[MAX_FD];
 } Task;
 
 // 任务管理器

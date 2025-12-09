@@ -32,10 +32,11 @@ SRCS_C = \
     $(SRC_DIR)/syscall.c \
     $(SRC_DIR)/trap.c \
     $(SRC_DIR)/main.c \
-	$(SRC_DIR)/task.c \
-	$(SRC_DIR)/mem.c \
-	$(SRC_DIR)/timer.c \
-	$(SRC_DIR)/mmu.c
+    $(SRC_DIR)/task.c \
+    $(SRC_DIR)/fs.c \
+    $(SRC_DIR)/mem.c \
+    $(SRC_DIR)/timer.c \
+    $(SRC_DIR)/mmu.c
 
 
 # 把 kernel/*.c, *.S 变成 target/*.o

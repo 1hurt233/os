@@ -439,3 +439,48 @@ uintptr_t user_va_to_kva(PageTable *pt, uintptr_t va)
     // 内核页表是恒等映射，所以可以直接把 pa 当作 kernel VA 用
     return pa;
 }
+
+// 将内核数据拷贝到用户空间
+int copy_to_user(PageTable *pt, uintptr_t u_dst, const void *k_src, size_t len)
+{
+    uint8_t *src = (uint8_t *)k_src;
+    size_t copied = 0;
+
+    while (copied < len) {
+        uintptr_t va = u_dst + copied;
+        uintptr_t kva = user_va_to_kva(pt, va);
+        if (kva == 0) return -1; // 映射不存在
+
+        // 计算当前页剩余可写长度
+        size_t page_offset = va & (PAGE_SIZE - 1);
+        size_t page_remain = PAGE_SIZE - page_offset;
+        size_t chunk = len - copied;
+        if (chunk > page_remain) chunk = page_remain;
+
+        k_memcpy((void *)kva, src + copied, chunk);
+        copied += chunk;
+    }
+    return 0;
+}
+
+// 从用户空间拷贝数据到内核
+int copy_from_user(PageTable *pt, void *k_dst, uintptr_t u_src, size_t len)
+{
+    uint8_t *dst = (uint8_t *)k_dst;
+    size_t copied = 0;
+
+    while (copied < len) {
+        uintptr_t va = u_src + copied;
+        uintptr_t kva = user_va_to_kva(pt, va);
+        if (kva == 0) return -1;
+
+        size_t page_offset = va & (PAGE_SIZE - 1);
+        size_t page_remain = PAGE_SIZE - page_offset;
+        size_t chunk = len - copied;
+        if (chunk > page_remain) chunk = page_remain;
+
+        k_memcpy(dst + copied, (void *)kva, chunk);
+        copied += chunk;
+    }
+    return 0;
+}

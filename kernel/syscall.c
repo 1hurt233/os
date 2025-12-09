@@ -5,6 +5,7 @@
 #include "timer.h"
 #include "app.h"
 #include "csr.h"
+#include "fs.h"
 
 static int copy_from_user(PageTable *upt,
                           void *k_dst,
@@ -68,48 +69,32 @@ static int copy_to_user(PageTable *upt,
 
 uint64_t sys_write(uint64_t fd, uint64_t buf, uint64_t len)
 {
-    if (fd != 1) {
-        // 只支持 stdout
-        return -1;
-    }
-
+    Task *t = task_current();
     PageTable *upt = current_user_pagetable();
-    if (upt == NULL) {
+    if (!upt) return -1;
+
+    File *f = task_get_file(t, (int)fd);
+    if (!f || !f->writable || !f->write) {
         return -1;
     }
 
-    uintptr_t uva    = (uintptr_t)buf;  // 用户虚拟地址
-    uint64_t  remain = len;
-    uint64_t   written = 0;
+    long ret = f->write(f, upt, buf, (size_t)len);
+    return (uint64_t)ret;
+}
 
-    while (remain > 0) {
-        // 当前 uva 在页内的偏移
-        uintptr_t page_off = uva & (PAGE_SIZE - 1);
-        uintptr_t chunk = PAGE_SIZE - page_off;
-        if (chunk > remain) {
-            chunk = remain;
-        }
+int64_t sys_read(uint64_t fd, uint64_t buf, uint64_t len)
+{
+    Task *t = task_current();
+    PageTable *upt = current_user_pagetable();
+    if (!upt) return -1;
 
-        // 把这一页的起始地址翻译成 kernel VA
-        uintptr_t kva = user_va_to_kva(upt, uva);
-        if (kva == 0) {
-            // 用户传了坏指针
-            break;
-        }
-
-        char *p = (char *)kva;
-
-        // 打印这一段
-        for (uintptr_t i = 0; i < chunk; i++) {
-            sbi_console_putchar(p[i]);
-        }
-
-        uva    += chunk;
-        remain -= chunk;
-        written += chunk;
+    File *f = task_get_file(t, (int)fd);
+    if (!f || !f->readable || !f->read) {
+        return -1;
     }
 
-    return written;   // 和 Linux 一样，返回实际写入长度
+    long ret = f->read(f, upt, buf, (size_t)len);
+    return (int64_t)ret;
 }
 
 int64_t sys_get_time(uint64_t ts_u, uint64_t tz)
@@ -137,35 +122,6 @@ int64_t sys_getpid(void) {
     return (int64_t)t->pid;
 }
 
-int64_t sys_read(uint64_t fd, uint64_t buf, uint64_t len)
-{
-    if (fd != 0) {
-        return -1;
-    }
-    PageTable *upt = current_user_pagetable();
-    if (!upt) {
-        return -1;
-    }
-
-    uint64_t pos = 0;
-    while (pos < len) {
-        int ch;
-        // 忙等直到读到一个字符（=-1 表示暂时没有输入）
-        do {
-            ch = sbi_console_getchar();
-        } while (ch == -1);
-
-        char c = (char)ch;
-        if (copy_to_user(upt, buf + pos, &c, 1) < 0) {
-            break;
-        }
-        pos++;
-        if (c == '\n') {
-            break;    // 读到换行就返回，一般够 shell 用了
-        }
-    }
-    return (int64_t)pos;
-}
 
 extern void trap_handler(void);
 extern void trap_return(void);
@@ -198,6 +154,8 @@ int64_t sys_fork(TrapContext *parent_cx)
     child->trap_cx->x[10] = 0;                 // 子进程 fork 返回 0
     child->trap_cx->kernel_sp = kstack_top;    // 用自己的内核栈
     // kernel_satp / trap_handler 可以直接从父进程复制
+
+    task_dup_fd_table(child, parent);//复制文件表
 
     // 初始化 S 态上下文
     task_cx_init(&child->task_cx, kstack_top);

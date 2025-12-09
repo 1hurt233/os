@@ -1,5 +1,5 @@
 #include "userlib.h"
-
+//ch5b_forktest_simple
 int main(void)
 {
     /* 1. 先在没有子进程时调用 wait，应该直接返回 -1 */

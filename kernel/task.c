@@ -3,6 +3,7 @@
 #include "csr.h"
 #include "sbi.h"
 #include "mmu.h"
+#include "fs.h"
 
 // 每个任务的内核栈大小
 #define KSTACK_SIZE  0x4000UL        // 16 KiB
@@ -55,7 +56,7 @@ static uint8_t KSTACK[MAX_APP_NUM][KSTACK_SIZE];
 
 // __switch 和 __restore 来自汇编
 extern void __switch(TaskContext *current, TaskContext *next);
-extern void __restore(a0 ,a1);
+extern void __restore();
 
 extern void trap_handler();
 // 初始化某个任务的 TrapContext
@@ -132,23 +133,32 @@ void task_init(PageTable *kernelpt)
     }
 
     // 初始化第 0 个任务
-    size_t i = 0;
-    Task *t = &TASK_MANAGER.tasks[i];
+    Task *t = &TASK_MANAGER.tasks[0];
     t->status = TASK_READY;
 
     t->pid        = alloc_pid();
     t->parent_pid = -1;       // 初始 app 暂时认为没有父进程
     t->exit_code  = 0;
 
-    user_pagetable_build(i, &t->user_pt, &t->trap_cx, &t->user_satp);
+    user_pagetable_build(0, &t->user_pt, &t->trap_cx, &t->user_satp);
     uintptr_t user_entry = 0x00400000;
     uintptr_t user_sp = 0x00800000;
 
 
     
-    uintptr_t kstack_top = (uintptr_t)&KSTACK[i][0] + KSTACK_SIZE;
+    uintptr_t kstack_top = (uintptr_t)&KSTACK[0][0] + KSTACK_SIZE;
     trap_cx_init(t->trap_cx, user_entry , user_sp , kernelpt , kstack_top);
     task_cx_init(&t->task_cx, kstack_top);
+
+        // 初始化文件描述符表
+        //initproc 一启动就有 0/1/2 这三个 fd 可用；
+        //以后它 fork 出来的子进程会通过 task_dup_fd_table 继承这三个 fd
+    for (int i = 0; i < MAX_FD; i++) {
+        t->fd_table[i] = NULL;
+    }
+    t->fd_table[0] = file_new_stdin();
+    t->fd_table[1] = file_new_stdout();
+    t->fd_table[2] = file_new_stdout();   // 暂时 stderr = stdout
 
     k_puts("[kernel] task_init done\n");
 }
@@ -222,6 +232,9 @@ void task_exit_current(TrapContext *cx)
     user_pagetable_destroy(&t_curr->user_pt);
     t_curr->user_satp = 0;
     t_curr->trap_cx   = NULL;
+
+    //回收fd_table
+    task_close_all_files(t_curr);
 
     // 标记为 EXITED，等待父进程 waitpid 收尸
     t_curr->status = TASK_EXITED;
