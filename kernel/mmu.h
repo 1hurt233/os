@@ -39,4 +39,14 @@ uint64_t make_satp(PageTable *pt);
 // 为 app_id 构建用户地址空间页表；把一些关键信息返回出来
 void user_pagetable_build(int app_id, PageTable *pt, TrapContext **trap_cx, uint64_t *satp);
 
+void user_pagetable_clone(PageTable *new_pt, TrapContext **new_trap_cx, uint64_t *new_satp,
+                          PageTable *old_pt, TrapContext *old_trap_cx);
+
+void user_pagetable_destroy(PageTable *pt);
+
 uintptr_t user_va_to_kva(PageTable *pt, uintptr_t va);
+
+/* ---- 地址空间布局常量 ---- */
+#define USER_CODE_START    0x00400000UL         // app 代码 VA
+#define USER_STACK_TOP     0x00800000UL
+#define USER_STACK_SIZE    (0x10000UL)          // 64KB

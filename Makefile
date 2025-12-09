@@ -29,6 +29,7 @@ SRCS_ASM = \
 SRCS_C = \
     $(SRC_DIR)/sbi.c \
     $(SRC_DIR)/app.c \
+    $(SRC_DIR)/syscall.c \
     $(SRC_DIR)/trap.c \
     $(SRC_DIR)/main.c \
 	$(SRC_DIR)/task.c \

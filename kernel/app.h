@@ -24,4 +24,7 @@ static inline uintptr_t app_base(size_t app_id) {
 // 启动时一次性把所有应用从 link_app.S 指示的位置拷贝到各自运行地址
 void app_load_all(void);
 
+// 根据名字查找 app_id
+int app_find_by_name(const char *name);
+
 #endif

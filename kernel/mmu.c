@@ -12,37 +12,96 @@ extern char _ekernel[];
 static uintptr_t frame_alloc_curr = 0;
 static uintptr_t frame_alloc_end  = 0;  // 简单起见，配成 128M 的末尾
 
+// 记录分配器真正负责的物理内存起点（会跳过 app 区）
+static uintptr_t frame_alloc_base = 0;
+
+// 一个简单的“回收栈式 free list”
+#define MAX_FREE_FRAMES 32768   // 128MiB / 4KiB = 32768
+
+static uintptr_t frame_free_list[MAX_FREE_FRAMES];
+static size_t    frame_free_cnt = 0;
+
 static void frame_allocator_init(void)
 {
     if (frame_alloc_curr != 0) return;
 
-    // 内核镜像结束（物理/虚拟 == 同时）
+    // 1. 先从内核镜像末尾开始
     uintptr_t start = (uintptr_t)_ekernel;
-
-    // 向上按页对齐
     start = (start + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1);
 
-    // 你的内存是 0x80200000 + 128M，简单设一个上界
+    // 2. 再跳过所有 app 二进制占用的物理区间
+    //    [APP_BASE_ADDRESS, APP_BASE_ADDRESS + MAX_APP_NUM * APP_SIZE_LIMIT)
+    uintptr_t app_end = APP_BASE_ADDRESS + (uintptr_t)APP_SIZE_LIMIT * MAX_APP_NUM;
+    if (start < app_end) {
+        start = app_end;
+    }
+
+    frame_alloc_base = start;
     frame_alloc_curr = start;
-    frame_alloc_end  = 0x80200000UL + (128UL << 20);  //物理页帧分配器可用的物理内存范围是 [0x80200000, 0x88200000)
+    frame_alloc_end  = 0x80200000UL + (128UL << 20);  // [0x80200000, 0x88200000)
 }
 
-static uintptr_t alloc_frame(void) // 分配一页内存
-{
-    frame_allocator_init();
-    if (frame_alloc_curr >= frame_alloc_end) {
-        return 0;  // out of memory
-    }
-    uintptr_t pa = frame_alloc_curr;
-    frame_alloc_curr += PAGE_SIZE;
-    return pa;
-}
 
 // 简单清零
 static void k_memset(void *dst, int c, unsigned long n)
 {
     unsigned char *p = (unsigned char *)dst;
     while (n--) *p++ = (unsigned char)c;
+}
+
+static uintptr_t alloc_frame(void) // 分配一页内存
+{
+    frame_allocator_init();
+
+    // 1. 优先用回收的页帧
+    if (frame_free_cnt > 0) {
+        uintptr_t pa = frame_free_list[--frame_free_cnt];
+        // 为了安全，这里也顺手清零
+        k_memset((void *)pa, 0, PAGE_SIZE);
+        return pa;
+    }
+
+    // 2. 否则从连续区间 bump 一页
+    if (frame_alloc_curr >= frame_alloc_end) {
+        return 0;  // out of memory
+    }
+    uintptr_t pa = frame_alloc_curr;
+    frame_alloc_curr += PAGE_SIZE;
+
+    // 关键：清零分配的物理页，防止脏数据导致诡异 bug
+    k_memset((void *)pa, 0, PAGE_SIZE);
+
+    return pa;
+}
+
+static void free_frame(uintptr_t pa)
+{
+    if (pa == 0) return;
+
+    frame_allocator_init(); // 确保 base/end 初始化好
+
+    // 只回收分配器负责的区间
+    if (pa < frame_alloc_base || pa >= frame_alloc_end) {
+        return;
+    }
+
+    // 对齐到页
+    pa &= ~(PAGE_SIZE - 1);
+
+    if (frame_free_cnt < MAX_FREE_FRAMES) {
+        frame_free_list[frame_free_cnt++] = pa;
+    } else {
+        // free list 满了就不管了（内存泄漏，总比乱 free 强）
+        // 你也可以在这里 k_puts("[mmu] frame_free_list full\n");
+    }
+}
+
+static void k_memcpy(void *dst, const void *src, size_t n) {
+    unsigned char *d = (unsigned char *)dst;
+    const unsigned char *s = (const unsigned char *)src;
+    while (n--) {
+        *d++ = *s++;
+    }
 }
 
 /* ------------  PTE 辅助宏 ------------ */
@@ -98,6 +157,28 @@ page offset = VA[11:0]
 
 
 */
+// 只查询，不创建中间页表的 walk
+static pte_t *walk(PageTable *pt, uintptr_t va)
+{
+    uint64_t vpn[3];
+    vpn[0] = (va >> 12) & 0x1FF;
+    vpn[1] = (va >> 21) & 0x1FF;
+    vpn[2] = (va >> 30) & 0x1FF;
+
+    uintptr_t ppn = pt->root_ppn;
+    pte_t *table = (pte_t *)(ppn << 12);
+
+    for (int level = 2; level > 0; level--) {
+        pte_t *entry = &table[vpn[level]];
+        if (!pte_valid(*entry)) {
+            return NULL;
+        }
+        ppn   = pte_ppn(*entry);
+        table = (pte_t *)(ppn << 12);
+    }
+    return &table[vpn[0]];
+}
+
 static pte_t *walk_create(PageTable *pt, uintptr_t va)
 {
 // 在一个 Sv39 页表里，根据虚拟地址 VA 找到/创建它对应的“最低一层 PTE”，并返回这个 PTE 的指针
@@ -220,10 +301,6 @@ static size_t app_image_size(int app_id) {
 
 /* ---- 地址空间布局常量 ---- */
 
-#define USER_CODE_START    0x00400000UL         // app 代码 VA
-#define USER_STACK_TOP     0x00800000UL
-#define USER_STACK_SIZE    (0x10000UL)          // 64KB
-
 void user_pagetable_build(int app_id, PageTable *pt,
                           TrapContext **trap_cx, uint64_t *satp) {
     extern char strampoline[];
@@ -253,13 +330,108 @@ void user_pagetable_build(int app_id, PageTable *pt,
     *satp = make_satp(pt);
 }
 
+void user_pagetable_clone(PageTable *new_pt, TrapContext **new_trap_cx, uint64_t *new_satp,
+                          PageTable *old_pt, TrapContext *old_trap_cx)
+{
+    extern char strampoline[];
+
+    uintptr_t root_pa = alloc_frame();
+    k_memset((void *)root_pa, 0, PAGE_SIZE);
+    new_pt->root_ppn = root_pa >> 12;
+
+    // 映射 trampoline
+    uintptr_t tramp_pa = (uintptr_t)strampoline & ~(PAGE_SIZE - 1);
+    pt_map(new_pt, TRAMPOLINE, tramp_pa, PTE_R | PTE_X | PTE_V);
+
+    // 复制用户代码区
+    for (uintptr_t va = USER_CODE_START; va < USER_CODE_START + APP_SIZE_LIMIT; va += PAGE_SIZE) {
+        pte_t *pte = walk_create(old_pt, va);
+        if (pte && (*pte & PTE_V)) {
+             uintptr_t new_pa = alloc_frame();
+             uintptr_t old_pa = pte_pa(*pte);
+             k_memcpy((void *)new_pa, (void *)old_pa, PAGE_SIZE);
+             pt_map(new_pt, va, new_pa, pte_flags(*pte));
+        }
+    }
+
+    // 复制用户栈
+    for (uintptr_t va = USER_STACK_TOP - USER_STACK_SIZE; va < USER_STACK_TOP; va += PAGE_SIZE) {
+        pte_t *pte = walk_create(old_pt, va);
+        if (pte && (*pte & PTE_V)) {
+             uintptr_t new_pa = alloc_frame();
+             uintptr_t old_pa = pte_pa(*pte);
+             k_memcpy((void *)new_pa, (void *)old_pa, PAGE_SIZE);
+             pt_map(new_pt, va, new_pa, pte_flags(*pte));
+        }
+    }
+
+    // TrapContext 一页
+    uintptr_t trap_pa = alloc_frame();
+    pt_map(new_pt, TRAP_CONTEXT, trap_pa, PTE_R | PTE_W | PTE_U | PTE_V);
+    *new_trap_cx = (TrapContext *)trap_pa;
+    
+    *new_satp = make_satp(new_pt);
+}
+
+
+// 递归释放用户页表：释放所有 U=1 的叶子页 + 所有中间页表
+static void free_user_pagetable_rec(uintptr_t table_pa, int level)
+{
+    pte_t *table = (pte_t *)table_pa;
+
+    for (int i = 0; i < PT_ENTRIES; i++) {
+        pte_t pte = table[i];
+        if (!pte_valid(pte)) {
+            continue;
+        }
+
+        uint64_t flags = pte_flags(pte);
+        uintptr_t pa   = pte_pa(pte);
+
+        if (flags & (PTE_R | PTE_W | PTE_X)) {
+            // 叶子映射：只回收用户态的页（带 U 位），避免误 free trampoline 等内核页
+            if ((flags & PTE_U) &&
+                pa >= frame_alloc_base && pa < frame_alloc_end) {
+                free_frame(pa);
+            }
+            table[i] = 0;
+        } else {
+            // 中间页表：递归进入下一层
+            if (level > 0) {
+                free_user_pagetable_rec(pa, level - 1);
+            }
+            // 释放这个中间页表自身
+            if (pa >= frame_alloc_base && pa < frame_alloc_end) {
+                free_frame(pa);
+            }
+            table[i] = 0;
+        }
+    }
+}
+
+void user_pagetable_destroy(PageTable *pt)
+{
+    if (!pt || pt->root_ppn == 0) return;
+
+    uintptr_t root_pa = pt->root_ppn << 12;
+
+    // 递归释放所有子页表和叶子
+    free_user_pagetable_rec(root_pa, 2);
+
+    // 最后释放 root 自己
+    if (root_pa >= frame_alloc_base && root_pa < frame_alloc_end) {
+        free_frame(root_pa);
+    }
+
+    pt->root_ppn = 0;
+}
 
 // 把用户态虚拟地址 va，从用户页表 pt 映射到“内核能访问的虚拟地址”
 // 这里因为内核页表对物理内存做了恒等映射（va == pa），
 // 所以：kernel_va = pa = (ppn << 12) | (va & 0xfff)
 uintptr_t user_va_to_kva(PageTable *pt, uintptr_t va)
 {
-    pte_t *pte = walk_create(pt, va);
+    pte_t *pte = walk(pt, va);   // ⭐ 不再创建新的页表/页
     if (!pte || !(*pte & PTE_V)) {
         return 0;
     }

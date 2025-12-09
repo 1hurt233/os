@@ -31,6 +31,10 @@ typedef struct {
 
     TrapContext *trap_cx;  // 内核视角下 TrapContext 的指针（物理地址）
     uintptr_t   kstack_top;// 这个 task 的内核栈顶 VA
+
+    int         pid;          // 本进程 PID
+    int         parent_pid;   // 父进程 PID（没有父亲时可设为 -1）
+    int         exit_code;    // 退出码
 } Task;
 
 // 任务管理器
@@ -38,10 +42,26 @@ typedef struct {
     size_t num_app;
     size_t current;         // 当前正在运行的任务 id
     Task   tasks[MAX_APP_NUM];
+    int    next_pid;       // 下一次分配的 PID
 } TaskManager;
 
 // 全局任务管理器
 extern TaskManager TASK_MANAGER;
+
+// 获取当前任务指针
+Task *task_current(void);
+
+// 根据 PID 查找任务
+Task *task_find_by_pid(int pid);
+
+// 分配一个新的 PID
+int alloc_pid(void);
+
+// 找一个空闲 slot（UNINIT 或者 EXITED 复用）
+Task *task_alloc_slot(void);
+
+void task_cx_init(TaskContext *tcx, uintptr_t kstack_top);
+uintptr_t get_kstack_top(size_t app_id);
 
 // 初始化所有任务：根据 app_num/app_base 填充 TASK_MANAGER
 void task_init(PageTable *pt);

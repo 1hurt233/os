@@ -39,11 +39,21 @@ static inline long syscall3(long id, long arg0, long arg1, long arg2)
 /* user/syscall.c 继续 */
 
 enum {
-    SYSCALL_WRITE = 64,
-    SYSCALL_EXIT  = 93,
-    SYSCALL_YIELD = 124,
+    SYSCALL_READ    = 63,
+    SYSCALL_WRITE   = 64,
+    SYSCALL_EXIT    = 93,
+    SYSCALL_YIELD   = 124,
     SYSCALL_GETTIME = 169,
+    SYSCALL_GETPID  = 172,
+    SYSCALL_FORK    = 220,
+    SYSCALL_EXEC    = 221,
+    SYSCALL_WAITPID = 260,
 };
+
+long sys_read(long fd, void *buf, long len)
+{
+    return syscall3(SYSCALL_READ, fd, (long)buf, len);
+}
 
 long sys_write(long fd, const void *buf, long len)
 {
@@ -57,15 +67,34 @@ long sys_write(long fd, const void *buf, long len)
 void sys_exit(int xstate)
 {
     (void) syscall3(SYSCALL_EXIT, xstate, 0, 0);
-
+    while(1);
 }
 
 void sys_yield(void) {
-    register long a7 asm("a7") = SYSCALL_YIELD;
-    asm volatile("ecall" : : "r"(a7) : "memory");
+    (void) syscall3(SYSCALL_YIELD, 0, 0, 0);
 }
 
 long sys_get_time(TimeVal *tv, long tz)
 {
     return syscall2(SYSCALL_GETTIME, (long)tv, tz);
+}
+
+long sys_getpid(void)
+{
+    return syscall3(SYSCALL_GETPID, 0, 0, 0);
+}
+
+long sys_fork(void)
+{
+    return syscall3(SYSCALL_FORK, 0, 0, 0);
+}
+
+long sys_exec(const char *path)
+{
+    return syscall3(SYSCALL_EXEC, (long)path, 0, 0);
+}
+
+long sys_waitpid(long pid, int *exit_code)
+{
+    return syscall3(SYSCALL_WAITPID, pid, (long)exit_code, 0);
 }

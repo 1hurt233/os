@@ -134,12 +134,8 @@ __restore:
     #   现在：sp      = TrapContext
     #        sscratch= 用户栈
     #   交换后：sp      = 用户栈（即 x2）
-    #          sscratch= 内核栈
-
-
+    #          sscratch= TrapContext 指针
 
     csrrw   sp, sscratch, sp
-
-   
 
     sret

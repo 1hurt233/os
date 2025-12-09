@@ -4,6 +4,7 @@
 #include "trap.h"
 #include "csr.h"
 extern uintptr_t _num_app[];
+extern char _app_names[];
 #define USER_STACK_TOP  0x80800000UL
 static TrapContext user_cx;
 extern void __restore(void *);   // from trap.S
@@ -25,9 +26,26 @@ struct AppManager {
     size_t    num_app;
     size_t    current_app;
     uintptr_t app_start[MAX_APP_NUM + 1];   // 多一个 end
+    const char *app_names[MAX_APP_NUM];
 };
 
 static struct AppManager app_manager;
+
+// 根据名字查找 app_id
+int app_find_by_name(const char *name) {
+    for (size_t i = 0; i < app_manager.num_app; i++) {
+        const char *n = app_manager.app_names[i];
+        const char *p = name;
+        // 简单的字符串比较
+        while (*n && *p && *n == *p) {
+            n++; p++;
+        }
+        if (*n == '\0' && *p == '\0') {
+            return (int)i;
+        }
+    }
+    return -1;
+}
 
 /* 自己实现 memset/memcpy，避免依赖 libc */
 static void *k_memset(void *dst, int c, size_t n) {
@@ -63,6 +81,15 @@ void app_init(void)
     const uintptr_t *app_start_raw = p + 1;
     for (size_t i = 0; i <= num_app; i++) {
         app_manager.app_start[i] = app_start_raw[i];
+    }
+
+    // 解析 app names
+    const char *name_ptr = _app_names;
+    for (size_t i = 0; i < num_app; i++) {
+        app_manager.app_names[i] = name_ptr;
+        // Skip current string
+        while (*name_ptr != '\0') name_ptr++;
+        name_ptr++; // skip \0
     }
 
     k_puts("[app_init] num_app = ");

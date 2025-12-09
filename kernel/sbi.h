@@ -34,6 +34,7 @@ struct sbiret sbi_ecall(int ext, int fid, unsigned long arg0,
                         unsigned long arg5);
 
 void sbi_console_putchar(int ch);
+int sbi_console_getchar(void);
 void sbi_shutdown(void);
 void k_putc(char c);
 void k_puts(const char *s);

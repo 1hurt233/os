@@ -11,6 +11,44 @@
 
 TaskManager TASK_MANAGER;
 
+// 分配 PID
+int alloc_pid(void) {
+    return TASK_MANAGER.next_pid++;
+}
+
+// 获取当前任务指针
+Task *task_current(void) {
+    return &TASK_MANAGER.tasks[TASK_MANAGER.current];
+}
+
+// 根据 PID 查找任务
+Task *task_find_by_pid(int pid) {
+    for (size_t i = 0; i < TASK_MANAGER.num_app; i++) {
+        if (TASK_MANAGER.tasks[i].status != TASK_UNINIT &&
+            TASK_MANAGER.tasks[i].pid == pid) {
+            return &TASK_MANAGER.tasks[i];
+        }
+    }
+    return NULL;
+}
+
+Task *task_alloc_slot(void) {
+    for (size_t i = 0; i < MAX_APP_NUM; i++) {
+        Task *t = &TASK_MANAGER.tasks[i];
+        if (t->status == TASK_UNINIT || t->status == TASK_EXITED) {
+            // 如果复用的是一个之前从来没用过的高位 slot，
+            // 更新一下 num_app，让调度器和查找函数都能遍历到它
+            if (i >= TASK_MANAGER.num_app) {
+                TASK_MANAGER.num_app = i + 1;
+            }
+            t->status = TASK_UNINIT;   // 统一成“未初始化”，上层会重新设成 READY
+            return t;
+        }
+    }
+    // 一个空位都找不到，说明真的同时存在了 MAX_APP_NUM 个活跃/僵尸任务
+    return NULL;
+}
+
 // 为每个任务分配一个内核栈
 static uint8_t KSTACK[MAX_APP_NUM][KSTACK_SIZE];
 
@@ -50,7 +88,7 @@ static void trap_cx_init(TrapContext *cx, uintptr_t entry , uintptr_t user_sp ,P
 
 extern char strampoline[];
 // 初始化单个任务的 TaskContext（S 态上下文）
-static void task_cx_init(TaskContext *tcx, uintptr_t kstack_top)
+void task_cx_init(TaskContext *tcx, uintptr_t kstack_top)
 {
    
 
@@ -59,6 +97,10 @@ static void task_cx_init(TaskContext *tcx, uintptr_t kstack_top)
     for (int i = 0; i < 12; i++) {
         tcx->s[i] = 0;
     }
+}
+
+uintptr_t get_kstack_top(size_t app_id) {
+    return (uintptr_t)&KSTACK[app_id][0] + KSTACK_SIZE;
 }
 
 // 查找下一个 READY 的任务（简单 Round-Robin）
@@ -80,30 +122,33 @@ static int find_next_task(void)
 // 对外接口：初始化所有任务
 void task_init(PageTable *kernelpt)
 {
-    size_t n = app_num();
-    if (n > MAX_APP_NUM) n = MAX_APP_NUM;
-
-    TASK_MANAGER.num_app = n;
+    // 只初始化第 0 个应用 (initproc)
+    TASK_MANAGER.num_app = 1;
     TASK_MANAGER.current = 0;
+    TASK_MANAGER.next_pid = 1; // PID 从 1 开始
 
     for (size_t i = 0; i < MAX_APP_NUM; i++) {
         TASK_MANAGER.tasks[i].status = TASK_UNINIT;
     }
 
-    for (size_t i = 0; i < n; i++) {
-        Task *t = &TASK_MANAGER.tasks[i];
-        t->status = TASK_READY;
+    // 初始化第 0 个任务
+    size_t i = 0;
+    Task *t = &TASK_MANAGER.tasks[i];
+    t->status = TASK_READY;
 
-        user_pagetable_build(i, &t->user_pt, &t->trap_cx, &t->user_satp);
-        uintptr_t user_entry = 0x00400000;
-        uintptr_t user_sp = 0x00800000;
+    t->pid        = alloc_pid();
+    t->parent_pid = -1;       // 初始 app 暂时认为没有父进程
+    t->exit_code  = 0;
+
+    user_pagetable_build(i, &t->user_pt, &t->trap_cx, &t->user_satp);
+    uintptr_t user_entry = 0x00400000;
+    uintptr_t user_sp = 0x00800000;
 
 
-        
-        uintptr_t kstack_top = (uintptr_t)&KSTACK[i][0] + KSTACK_SIZE;
-        trap_cx_init(t->trap_cx, user_entry , user_sp , kernelpt , kstack_top);
-        task_cx_init(&t->task_cx, kstack_top);
-    }
+    
+    uintptr_t kstack_top = (uintptr_t)&KSTACK[i][0] + KSTACK_SIZE;
+    trap_cx_init(t->trap_cx, user_entry , user_sp , kernelpt , kstack_top);
+    task_cx_init(&t->task_cx, kstack_top);
 
     k_puts("[kernel] task_init done\n");
 }
@@ -151,9 +196,9 @@ void task_yield_current()
         t_curr->status = TASK_RUNNING;
         return;
     }
-    k_puts("switch to app:");
-    k_puthex(next);
-    k_puts("\n");
+    // k_puts("switch to app:");
+    // k_puthex(next);
+    // k_puts("\n");
     Task *t_next = &TASK_MANAGER.tasks[next];
 
     TASK_MANAGER.current = (size_t)next;
@@ -169,10 +214,16 @@ void task_exit_current(TrapContext *cx)
     size_t curr = TASK_MANAGER.current;
     Task *t_curr = &TASK_MANAGER.tasks[curr];
 
-    // 保存最后一次 U 态上下文（其实退出了也不会再用到）
-    (void)cx; 
+    // 获取退出码 (a0)
+    int code = (int)cx->x[10];
+    t_curr->exit_code = code;
 
-    // 标记为 EXITED
+    // 回收这个进程的用户页表和物理页帧
+    user_pagetable_destroy(&t_curr->user_pt);
+    t_curr->user_satp = 0;
+    t_curr->trap_cx   = NULL;
+
+    // 标记为 EXITED，等待父进程 waitpid 收尸
     t_curr->status = TASK_EXITED;
 
     int next = find_next_task();

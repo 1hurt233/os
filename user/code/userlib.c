@@ -7,6 +7,11 @@ long write(long fd, const void *buf, size_t len)
     return sys_write(fd, buf, (long)len);
 }
 
+long read(long fd, void *buf, size_t len)
+{
+    return sys_read(fd, buf, (long)len);
+}
+
 __attribute__((noreturn))
 void exit(int code)
 {
@@ -28,4 +33,78 @@ long puts(const char *s)
     const char *p = s;
     while (*p) p++;
     return write(1, s, p - s);
+}
+
+int getpid(void) {
+    return (int)sys_getpid();
+}
+
+int fork(void) {
+    return (int)sys_fork();
+}
+
+int exec(const char *path) {
+    return (int)sys_exec(path);
+}
+
+int wait(int *code)
+{
+    while (1) {
+        int ret = (int)sys_waitpid(-1, code);
+        if (ret == -2) {
+            yield();
+        } else {
+            return ret;
+        }
+    }
+}
+
+int waitpid(int pid, int *code)
+{
+    while (1) {
+        int ret = (int)sys_waitpid((long)pid, code);
+        if (ret == -2) {
+            yield();
+        } else {
+            return ret;
+        }
+    }
+}
+
+int getchar() {
+    char c;
+    if (read(0, &c, 1) == 1) {
+        return (int)c;
+    }
+    return -1;
+}
+
+void putchar(char c) {
+    write(1, &c, 1);
+}
+
+void print(const char *s) {
+    puts(s);
+}
+
+void print_int(int x) {
+    char buf[16];
+    int i = 0;
+
+    if (x == 0) {
+        putchar('0');
+        return;
+    }
+    if (x < 0) {
+        putchar('-');
+        x = -x;
+    }
+    while (x > 0 && i < (int)sizeof(buf)) {
+        buf[i++] = (char)('0' + (x % 10));
+        x /= 10;
+    }
+    while (i > 0) {
+        i--;
+        putchar(buf[i]);
+    }
 }

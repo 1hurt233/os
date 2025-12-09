@@ -40,6 +40,14 @@ void sbi_console_putchar(int ch)
 	sbi_ecall(SBI_EXT_0_1_CONSOLE_PUTCHAR, 0, ch, 0, 0, 0, 0, 0);
 }
 
+int sbi_console_getchar(void)
+{
+    struct sbiret ret = sbi_ecall(SBI_EXT_0_1_CONSOLE_GETCHAR,
+                                  0, 0, 0, 0, 0, 0, 0);
+    // 旧版 SBI 约定 a0 直接存字符或 -1，a1 为 0，所以这里用 ret.error。
+    return (int)ret.error;
+}
+
 void sbi_shutdown(void)
 {
     sbi_ecall(SBI_EXT_0_1_SHUTDOWN, 0, 0, 0, 0, 0, 0, 0);

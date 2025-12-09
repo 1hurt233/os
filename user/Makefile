@@ -31,7 +31,7 @@ COMMON_OBJS = \
 	$(COMMON_S:$(SRC_DIR)/%.S=$(OUT_DIR)/%.o)
 
 # --------- 查找所有 appX.c ---------
-APP_SRCS  = $(wildcard $(SRC_DIR)/app*.c)
+APP_SRCS  = $(wildcard $(SRC_DIR)/app*.c $(SRC_DIR)/ch5b_*.c)
 APP_NAMES = $(notdir $(APP_SRCS:.c=))        # app0 app1 app2 ...
 APP_ELFS  = $(APP_NAMES:%=$(OUT_DIR)/%.elf)
 APP_BINS  = $(APP_NAMES:%=$(OUT_DIR)/%.bin)
