@@ -5,6 +5,19 @@
 #include <stdint.h>
 #include "syscall.h"
 
+typedef uint32_t OpenFlags;
+
+enum {
+    O_RDONLY = 0,
+    O_WRONLY = 1u << 0,
+    O_RDWR   = 1u << 1,
+    O_CREATE = 1u << 9,
+    O_TRUNC  = 1u << 10,
+};
+
+int open(const char *path, OpenFlags flags);
+int close(int fd);
+
 /*=========  系统调用封装（对外接口） ===========*/
 
 /* 写文件/终端：fd=1 表示 stdout */

@@ -4,6 +4,8 @@
 
 // 内核侧 syscall 编号
 enum {
+    SYSCALL_OPEN      = 56,
+    SYSCALL_CLOSE     = 57,
     SYSCALL_READ      = 63,
     SYSCALL_WRITE     = 64,
     SYSCALL_EXIT      = 93,
@@ -29,5 +31,7 @@ int64_t  sys_getpid(void);
 int64_t  sys_fork(TrapContext *cx);
 int64_t  sys_exec(TrapContext *cx, uint64_t path_u);
 int64_t  sys_waitpid(int pid, uint64_t exit_code_u);
+int64_t  sys_open(uint64_t path_u, uint64_t flags);
+
 
 

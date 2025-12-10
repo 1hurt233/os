@@ -2,6 +2,17 @@
 #include <stddef.h>
 #include "userlib.h"
 
+int open(const char *path, OpenFlags flags)
+{
+    long fd = sys_open(path, flags);
+    return (int)fd;
+}
+
+int close(int fd)
+{
+    return (int)sys_close(fd);
+}
+
 long write(long fd, const void *buf, size_t len)
 {
     return sys_write(fd, buf, (long)len);

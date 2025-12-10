@@ -6,6 +6,8 @@
 #include "task.h"
 #include "timer.h"
 #include "syscall.h"
+#include "fs.h"
+
 
 
 extern void __alltraps(void); //从汇编导入__alltraps地址
@@ -95,6 +97,17 @@ void trap_handler(void)
             uint64_t buf = cx->x[11];
             uint64_t len = cx->x[12];
             cx->x[10] = sys_write(fd, buf, len);
+            break;
+        }
+        case SYSCALL_OPEN: {
+            uint64_t path_u = cx->x[10];   // a0: 用户态的 char* 路径
+            uint64_t flags  = cx->x[11];   // a1: 打开标志
+            cx->x[10] = sys_open(path_u, flags);
+            break;
+        }
+        case SYSCALL_CLOSE: {
+            uint64_t fd = cx->x[10];       // a0: 要关闭的 fd
+            cx->x[10] = sys_close_fd((int)fd);
             break;
         }
         case SYSCALL_READ: {

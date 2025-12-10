@@ -63,6 +63,9 @@ static uintptr_t alloc_frame(void) // 分配一页内存
 
     // 2. 否则从连续区间 bump 一页
     if (frame_alloc_curr >= frame_alloc_end) {
+        k_puts("[alloc_frame] pa=");
+        k_puthex(frame_alloc_curr);
+        k_putc('\n');
         return 0;  // out of memory
     }
     uintptr_t pa = frame_alloc_curr;

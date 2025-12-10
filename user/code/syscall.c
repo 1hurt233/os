@@ -39,7 +39,10 @@ static inline long syscall3(long id, long arg0, long arg1, long arg2)
 /* user/syscall.c 继续 */
 
 enum {
+    SYSCALL_OPEN    = 56,
+    SYSCALL_CLOSE   = 57,
     SYSCALL_READ    = 63,
+
     SYSCALL_WRITE   = 64,
     SYSCALL_EXIT    = 93,
     SYSCALL_YIELD   = 124,
@@ -97,4 +100,14 @@ long sys_exec(const char *path)
 long sys_waitpid(long pid, int *exit_code)
 {
     return syscall3(SYSCALL_WAITPID, pid, (long)exit_code, 0);
+}
+
+long sys_open(const char *path, uint32_t flags)
+{
+    return syscall2(SYSCALL_OPEN, (long)path, (long)flags);
+}
+
+long sys_close(long fd)
+{
+    return syscall2(SYSCALL_CLOSE, fd, 0);
 }

@@ -199,6 +199,11 @@ int64_t sys_exec(TrapContext *old_cx, uint64_t path_u)
          return -1;
     }
 
+    // ★★★ 关键补丁：先释放旧的用户地址空间 ★★★
+    user_pagetable_destroy(&t->user_pt);
+    t->user_satp = 0;
+    t->trap_cx   = NULL;
+
     // 旧的 kernel_satp / 内核栈
     uint64_t  kernel_satp = old_cx->kernel_satp;
     uintptr_t kstack_top  = t->kstack_top;
@@ -266,6 +271,27 @@ int64_t sys_waitpid(int pid, uint64_t exit_code_u)
         return -1;    // 根本没有这样的子进程
     }
     return -2;        // 有子进程，但都没退出
+}
+
+int64_t sys_open(uint64_t path_u, uint64_t flags)
+{
+    Task *t = task_current();
+    PageTable *upt = current_user_pagetable();
+    if (!upt) return -1;
+
+    // 1. 先把路径从用户空间拷到内核缓冲区
+    char name[64];
+    if (copy_from_user(upt, name, path_u, sizeof(name) - 1) < 0) {
+        return -1;
+    }
+    name[sizeof(name) - 1] = '\0';  // 保证有结束符
+
+    // 2. 目前我们还不会真正“打开文件”，所以暂时直接返回错误
+    //    （后面接上 easy-fs 后，这里会改成真正调用 open_file）
+    (void)t;
+    (void)flags;
+
+    return -1;
 }
 
 

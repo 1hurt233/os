@@ -18,5 +18,7 @@ long sys_getpid(void);
 long sys_fork(void);
 long sys_exec(const char *path);
 long sys_waitpid(long pid, int *exit_code);
+long sys_open(const char *path, uint32_t flags);
+long sys_close(long fd);
 
 #endif

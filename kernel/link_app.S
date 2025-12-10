@@ -4,7 +4,7 @@
     .section .data
     .global _num_app
 _num_app:
-    .quad 7
+    .quad 8
     .quad app_0_start
     .quad app_1_start
     .quad app_2_start
@@ -12,7 +12,8 @@ _num_app:
     .quad app_4_start
     .quad app_5_start
     .quad app_6_start
-    .quad app_6_end
+    .quad app_7_start
+    .quad app_7_end
 
     .global _app_names
 _app_names:
@@ -23,6 +24,7 @@ _app_names:
     .string "ch5b_forktest"
     .string "app0"
     .string "app1"
+    .string "app_test_open"
 
     .section .data
     .global app_0_start
@@ -72,3 +74,10 @@ app_5_end:
 app_6_start:
     .incbin "/home/os/Desktop/workplace/hurtos/user/target/app1.bin"
 app_6_end:
+
+    .section .data
+    .global app_7_start
+    .global app_7_end
+app_7_start:
+    .incbin "/home/os/Desktop/workplace/hurtos/user/target/app_test_open.bin"
+app_7_end:
