@@ -9,20 +9,23 @@ struct Task;
 
 typedef struct File File;
 
-// 文件的“多态接口”——像 Rust 里的 trait，那边第 6 章描述的是一样的思想:contentReference[oaicite:7]{index=7}
+// 文件的“多态接口”——像 Rust 里的 trait：任何实现了 read/write 的对象
+// 都可以挂在 File 上，通过同一套 sys_read/sys_write 访问。
 typedef long (*file_read_fn)(File *f, PageTable *upt,
                              uintptr_t u_buf, size_t len);
 typedef long (*file_write_fn)(File *f, PageTable *upt,
                               uintptr_t u_buf, size_t len);
 
+// 文件类型：标准输入输出、以及普通 inode 文件
 typedef enum {
     FD_NONE = 0,
     FD_STDIN,
     FD_STDOUT,
     FD_STDERR,
-    FD_INODE,      // 以后真正的磁盘文件会用到
+    FD_INODE,      // 普通文件（后续 easy-fs 会用到）
 } FileType;
 
+// File 结构：内核统一的“文件”抽象
 struct File {
     FileType      type;      // 类型：终端输入/输出/普通文件等
     int           readable;  // 能不能读
@@ -38,11 +41,26 @@ struct File {
 File *file_new_stdin(void);
 File *file_new_stdout(void);
 
-// 和 Task 相关的 fd 表操作 写在Task.c
+// 打开文件的 flags，仿照 rCore 的 OpenFlags
+enum {
+    O_RDONLY = 0,
+    O_WRONLY = 1 << 0,
+    O_RDWR   = 1 << 1,
+    O_CREATE = 1 << 9,
+    O_TRUNC  = 1 << 10,
+};
+
+// 在内核中打开一个文件名对应的文件（目前用内存文件系统实现）
+File *fs_open_file(const char *name, int flags);
+
+// 关闭一个 File（只真正释放 FD_INODE 对应的资源）
+void fs_file_close(File *f);
+
+// 和 Task 相关的 fd 表操作（实现在 fs.c）
 int   task_alloc_fd(struct Task *t, File *f);   // 找一个空 fd，放进去
 File *task_get_file(struct Task *t, int fd);
 void  task_dup_fd_table(struct Task *child, struct Task *parent);
 void  task_close_all_files(struct Task *t);
 
-// 给 syscall.c 用的 close 接口
+// 给 syscall.c 用的 close 接口（关闭当前进程的某个 fd）
 long sys_close_fd(int fd);

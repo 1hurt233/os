@@ -2,17 +2,6 @@
 #include <stddef.h>
 #include "userlib.h"
 
-int open(const char *path, OpenFlags flags)
-{
-    long fd = sys_open(path, flags);
-    return (int)fd;
-}
-
-int close(int fd)
-{
-    return (int)sys_close(fd);
-}
-
 long write(long fd, const void *buf, size_t len)
 {
     return sys_write(fd, buf, (long)len);
@@ -23,13 +12,31 @@ long read(long fd, void *buf, size_t len)
     return sys_read(fd, buf, (long)len);
 }
 
+int open(const char *path, int flags)
+{
+    long fd = sys_open(path, flags);
+    if (fd < 0) {
+        return -1;
+    }
+    return (int)fd;
+}
+
+int close(int fd)
+{
+    long ret = sys_close(fd);
+    if (ret < 0) {
+        return -1;
+    }
+    return 0;
+}
+
 __attribute__((noreturn))
 void exit(int code)
 {
     sys_exit(code);
 }
 
-void yield()
+void yield(void)
 {
     sys_yield();
 }
@@ -50,7 +57,8 @@ int getpid(void) {
     return (int)sys_getpid();
 }
 
-int fork(void) {
+int fork(void)
+{
     return (int)sys_fork();
 }
 
@@ -73,7 +81,7 @@ int wait(int *code)
 int waitpid(int pid, int *code)
 {
     while (1) {
-        int ret = (int)sys_waitpid((long)pid, code);
+        int ret = (int)sys_waitpid(pid, code);
         if (ret == -2) {
             yield();
         } else {
@@ -82,26 +90,30 @@ int waitpid(int pid, int *code)
     }
 }
 
-int getchar() {
+int getchar()
+{
     char c;
-    if (read(0, &c, 1) == 1) {
-        return (int)c;
+    long n = read(0, &c, 1);
+    if (n == 1) {
+        return (unsigned char)c;
     }
     return -1;
 }
 
-void putchar(char c) {
+void putchar(char c)
+{
     write(1, &c, 1);
 }
 
-void print(const char *s) {
+void print(const char *s)
+{
     puts(s);
 }
 
-void print_int(int x) {
-    char buf[16];
+void print_int(int x)
+{
+    char buf[32];
     int i = 0;
-
     if (x == 0) {
         putchar('0');
         return;

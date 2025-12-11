@@ -5,32 +5,28 @@
 #include <stdint.h>
 #include "syscall.h"
 
-typedef uint32_t OpenFlags;
+/*=========  文件/终端 相关 ===========*/
 
-enum {
-    O_RDONLY = 0,
-    O_WRONLY = 1u << 0,
-    O_RDWR   = 1u << 1,
-    O_CREATE = 1u << 9,
-    O_TRUNC  = 1u << 10,
-};
-
-int open(const char *path, OpenFlags flags);
-int close(int fd);
-
-/*=========  系统调用封装（对外接口） ===========*/
+/* open flags，与内核保持一致 */
+#define O_RDONLY  0
+#define O_WRONLY  (1 << 0)
+#define O_RDWR    (1 << 1)
+#define O_CREATE  (1 << 9)
+#define O_TRUNC   (1 << 10)
 
 /* 写文件/终端：fd=1 表示 stdout */
 long write(long fd, const void *buf, size_t len);
 long read(long fd, void *buf, size_t len);
 
+/* 打开/关闭文件 */
+int  open(const char *path, int flags);
+int  close(int fd);
+
 /* 退出应用程序：此函数不会返回 */
 __attribute__((noreturn))
 void exit(int code);
 
-
-long puts(const char *s);
-long get_time(TimeVal *tv);
+/* 主动放弃 CPU */
 void yield(void);
 
 int getpid(void);
@@ -42,6 +38,7 @@ int waitpid(int pid, int *code);
 // 辅助函数
 int getchar();
 void putchar(char c);
+long puts(const char *s);
 void print(const char *s);
 void print_int(int x);
 

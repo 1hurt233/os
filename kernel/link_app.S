@@ -4,7 +4,7 @@
     .section .data
     .global _num_app
 _num_app:
-    .quad 8
+    .quad 9
     .quad app_0_start
     .quad app_1_start
     .quad app_2_start
@@ -13,7 +13,8 @@ _num_app:
     .quad app_5_start
     .quad app_6_start
     .quad app_7_start
-    .quad app_7_end
+    .quad app_8_start
+    .quad app_8_end
 
     .global _app_names
 _app_names:
@@ -25,6 +26,7 @@ _app_names:
     .string "app0"
     .string "app1"
     .string "app_test_open"
+    .string "app2"
 
     .section .data
     .global app_0_start
@@ -81,3 +83,10 @@ app_6_end:
 app_7_start:
     .incbin "/home/os/Desktop/workplace/hurtos/user/target/app_test_open.bin"
 app_7_end:
+
+    .section .data
+    .global app_8_start
+    .global app_8_end
+app_8_start:
+    .incbin "/home/os/Desktop/workplace/hurtos/user/target/app2.bin"
+app_8_end:

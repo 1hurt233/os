@@ -273,25 +273,44 @@ int64_t sys_waitpid(int pid, uint64_t exit_code_u)
     return -2;        // 有子进程，但都没退出
 }
 
-int64_t sys_open(uint64_t path_u, uint64_t flags)
+int64_t sys_open(uint64_t path_u, uint64_t flags, uint64_t mode)
 {
+    (void)mode;  // 目前用不到文件权限
+
     Task *t = task_current();
     PageTable *upt = current_user_pagetable();
     if (!upt) return -1;
 
-    // 1. 先把路径从用户空间拷到内核缓冲区
     char name[64];
     if (copy_from_user(upt, name, path_u, sizeof(name) - 1) < 0) {
         return -1;
     }
-    name[sizeof(name) - 1] = '\0';  // 保证有结束符
+    name[sizeof(name) - 1] = '\0';
 
-    // 2. 目前我们还不会真正“打开文件”，所以暂时直接返回错误
-    //    （后面接上 easy-fs 后，这里会改成真正调用 open_file）
-    (void)t;
-    (void)flags;
+    // 确保字符串里有 '\0'
+    int ok = 0;
+    for (int i = 0; i < (int)sizeof(name); i++) {
+        if (name[i] == '\0') { ok = 1; break; }
+    }
+    if (!ok) return -1;
 
-    return -1;
+    File *f = fs_open_file(name, (int)flags);
+    if (!f) {
+        return -1;
+    }
+
+    int fd = task_alloc_fd(t, f);
+    if (fd < 0) {
+        // 这个进程 fd 表满了，释放刚刚打开的文件
+        fs_file_close(f);
+        return -1;
+    }
+    return (int64_t)fd;
+}
+
+int64_t sys_close(uint64_t fd)
+{
+    return sys_close_fd((int)fd);
 }
 
 

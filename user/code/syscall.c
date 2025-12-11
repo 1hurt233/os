@@ -14,7 +14,6 @@ static inline long syscall2(long id, long arg0, long arg1)
         : "r"(a1), "r"(a7)
         : "memory"
     );
-
     return a0;
 }
 
@@ -25,24 +24,19 @@ static inline long syscall3(long id, long arg0, long arg1, long arg2)
     register long a2 asm("a2") = arg2;
     register long a7 asm("a7") = id;
 
-    asm volatile (
+    asm volatile(
         "ecall"
-        : "+r"(a0)              /* a0 既作输入又作输出 -> 返回值 */
+        : "+r"(a0)
         : "r"(a1), "r"(a2), "r"(a7)
         : "memory"
     );
-
-    return a0;                  /* 系统调用返回值放在 a0 */
+    return a0;
 }
-
-
-/* user/syscall.c 继续 */
 
 enum {
     SYSCALL_OPEN    = 56,
     SYSCALL_CLOSE   = 57,
     SYSCALL_READ    = 63,
-
     SYSCALL_WRITE   = 64,
     SYSCALL_EXIT    = 93,
     SYSCALL_YIELD   = 124,
@@ -66,6 +60,16 @@ long sys_write(long fd, const void *buf, long len)
                     len);
 }
 
+long sys_open(const char *path, int flags)
+{
+    // 第三个参数 mode 暂时不用
+    return syscall3(SYSCALL_OPEN, (long)path, flags, 0);
+}
+
+long sys_close(long fd)
+{
+    return syscall3(SYSCALL_CLOSE, fd, 0, 0);
+}
 
 void sys_exit(int xstate)
 {
@@ -100,14 +104,4 @@ long sys_exec(const char *path)
 long sys_waitpid(long pid, int *exit_code)
 {
     return syscall3(SYSCALL_WAITPID, pid, (long)exit_code, 0);
-}
-
-long sys_open(const char *path, uint32_t flags)
-{
-    return syscall2(SYSCALL_OPEN, (long)path, (long)flags);
-}
-
-long sys_close(long fd)
-{
-    return syscall2(SYSCALL_CLOSE, fd, 0);
 }

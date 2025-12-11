@@ -100,14 +100,15 @@ void trap_handler(void)
             break;
         }
         case SYSCALL_OPEN: {
-            uint64_t path_u = cx->x[10];   // a0: 用户态的 char* 路径
-            uint64_t flags  = cx->x[11];   // a1: 打开标志
-            cx->x[10] = sys_open(path_u, flags);
+            uint64_t path  = cx->x[10];
+            uint64_t flags = cx->x[11];
+            uint64_t mode  = cx->x[12];
+            cx->x[10] = sys_open(path, flags, mode);
             break;
         }
         case SYSCALL_CLOSE: {
-            uint64_t fd = cx->x[10];       // a0: 要关闭的 fd
-            cx->x[10] = sys_close_fd((int)fd);
+            uint64_t fd = cx->x[10];
+            cx->x[10] = sys_close(fd);
             break;
         }
         case SYSCALL_READ: {

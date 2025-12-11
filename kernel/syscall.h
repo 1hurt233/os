@@ -31,7 +31,8 @@ int64_t  sys_getpid(void);
 int64_t  sys_fork(TrapContext *cx);
 int64_t  sys_exec(TrapContext *cx, uint64_t path_u);
 int64_t  sys_waitpid(int pid, uint64_t exit_code_u);
-int64_t  sys_open(uint64_t path_u, uint64_t flags);
+int64_t  sys_open(uint64_t path_u, uint64_t flags, uint64_t mode);
+int64_t  sys_close(uint64_t fd);
 
 
 
