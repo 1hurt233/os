@@ -36,12 +36,30 @@ SRCS_C = \
     $(SRC_DIR)/fs.c \
     $(SRC_DIR)/mem.c \
     $(SRC_DIR)/timer.c \
-    $(SRC_DIR)/mmu.c
+    $(SRC_DIR)/mmu.c \
+    $(SRC_DIR)/virtio_blk.c \
+    $(SRC_DIR)/printf.c \
+    $(SRC_DIR)/efs.c
+
+
+# ========= LWEXT4 =========
+LWEXT4_DIR := third_party/lwext4
+
+LWEXT4_SRCS := $(wildcard $(LWEXT4_DIR)/src/*.c)
+LWEXT4_OBJS := $(LWEXT4_SRCS:%.c=$(OUT_DIR)/%.o)
+
+CFLAGS += -I$(LWEXT4_DIR)/include -I$(SRC_DIR) -DLWEXT4_NO_STDIO \
+          -DCONFIG_USE_DEFAULT_CFG=1 \
+          -DCONFIG_HAVE_OWN_ERRNO=1 \
+          -DCONFIG_DEBUG_PRINTF=1 \
+          -DCONFIG_DEBUG_ASSERT=0 \
+          -DCONFIG_USE_USER_MALLOC=1
 
 
 # 把 kernel/*.c, *.S 变成 target/*.o
 OBJS = $(SRCS_ASM:$(SRC_DIR)/%.S=$(OUT_DIR)/%.o) \
-       $(SRCS_C:$(SRC_DIR)/%.c=$(OUT_DIR)/%.o)
+       $(SRCS_C:$(SRC_DIR)/%.c=$(OUT_DIR)/%.o) \
+       $(LWEXT4_OBJS)
 
 ELF = $(OUT_DIR)/os.elf
 BIN = $(OUT_DIR)/os.bin
@@ -63,6 +81,10 @@ $(OUT_DIR)/%.o: $(SRC_DIR)/%.c
 	@mkdir -p $(OUT_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
+$(OUT_DIR)/%.o: %.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
+
 # ========= 编译汇编 =========
 $(OUT_DIR)/%.o: $(SRC_DIR)/%.S
 	@mkdir -p $(OUT_DIR)
@@ -76,6 +98,24 @@ clean:
 
 run:
 	qemu-system-riscv64 -machine virt -nographic -bios opensbi.bin -device loader,file=target/os.bin,addr=0x80200000
+
+SDCARD_IMG := sdcard-rv.img
+$(SDCARD_IMG):
+	wget https://github.com/oscomp/testsuits-for-oskernel/releases/download/pre-20250615/sdcard-rv.img.xz
+	unxz sdcard-rv.img.xz
+
+run-ext4: $(BIN) $(SDCARD_IMG)
+	qemu-system-riscv64 \
+		-machine virt \
+		-kernel $(BIN) \
+		-m 512M \
+		-nographic \
+		-smp 1 \
+		-bios opensbi.bin \
+		-global virtio-mmio.force-legacy=true \
+		-drive file=$(SDCARD_IMG),if=none,format=raw,id=x0 \
+		-device virtio-blk-device,drive=x0,bus=virtio-mmio-bus.0 \
+		-no-reboot
 
 debug:
 	qemu-system-riscv64 \

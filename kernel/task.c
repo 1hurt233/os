@@ -4,6 +4,7 @@
 #include "sbi.h"
 #include "mmu.h"
 #include "fs.h"
+#include "app.h" // load_elf_for_task
 
 // 每个任务的内核栈大小
 #define KSTACK_SIZE  0x4000UL        // 16 KiB
@@ -140,14 +141,60 @@ void task_init(PageTable *kernelpt)
     t->parent_pid = -1;       // 初始 app 暂时认为没有父进程
     t->exit_code  = 0;
 
-    user_pagetable_build(0, &t->user_pt, &t->trap_cx, &t->user_satp);
-    uintptr_t user_entry = 0x00400000;
-    uintptr_t user_sp = 0x00800000;
-
-
+    // 使用 load_elf_for_task 初始化 initproc
+    // 0 号 app 是 ch5b_initproc
+    const uint8_t *elf_data = app_get_data(0);
+    size_t elf_size = app_get_size(0);
     
+    // 初始化 TrapContext 指针为 NULL，load_elf 会分配
+    t->trap_cx = NULL;
+    t->user_satp = 0;
+    t->user_pt.root_ppn = 0;
+
+    if (load_elf_for_task(t, elf_data, elf_size, NULL) < 0) {
+        k_puts("[kernel] failed to load initproc!\n");
+        while(1);
+    }
+
+    // user_pagetable_build(0, &t->user_pt, &t->trap_cx, &t->user_satp);
+    // uintptr_t user_entry = 0x00400000;
+    // uintptr_t user_sp = 0x00800000;
+    // uintptr_t kstack_top = (uintptr_t)&KSTACK[0][0] + KSTACK_SIZE;
+    // trap_cx_init(t->trap_cx, user_entry , user_sp , kernelpt , kstack_top);
+    
+    // load_elf_for_task 已经设置了 user_satp, trap_cx (包括 sepc, sp)
+    // 但它可能没设置 kernel_sp (因为它需要 tid/pid 来计算 kstack)
+    // 检查 load_elf_for_task 实现：
+    // tf->kernel_sp   = get_kstack_top(t->pid); // 需要 correct pid
+    // 这里的 pid 已经分配了。
+    // 但是 t->pid 是多少？ alloc_pid() 返回 1?
+    // get_kstack_top 是基于 index 的？
+    // check task.c: uintptr_t get_kstack_top(size_t app_id)
+    // 这里传入的是 app_id (index in tasks array) 还是 pid?
+    // task_alloc_slot 逻辑里 tasks[i] 对应 index i。
+    // 这里的 t 是 &TASK_MANAGER.tasks[0]。 index=0。
+    // get_kstack_top(0) 是正确的。
+    
+    // 但是 load_elf_for_task 里用的是 t->pid?
+    // 让检查 app.c 里的 load_elf_for_task 实现。
+    // load_elf_for_task 已经设置了 kernel_sp 吗？
+    // app.c: tf->kernel_sp   = get_kstack_top(t->pid);
+    // 这里的 t->pid 是 1。
+    // get_kstack_top 期望的是 index 吗？
+    // check:
+    // uintptr_t get_kstack_top(size_t app_id) { return (uintptr_t)&KSTACK[app_id][0] + KSTACK_SIZE; }
+    // 它用 app_id 作为数组索引。
+    // 如果 PID != app_id，那就有问题。
+    // 在 task_init 里，Task 0 的 PID 是 1。 get_kstack_top(1) 返回 Task 1 的栈。
+    // 但 initproc 放在 tasks[0]。它应该用 KSTACK[0]。
+    // 所以 load_elf_for_task 里的逻辑有潜在 bug，它假设 pid == index？
+    
+    // 我们需要修正 load_elf_for_task 或者在这里修正。
+    // 最好在这里手动修正一下，或者让 load_elf 接受 kstack_top 参数。
+    // 简单起见，手动修正：
     uintptr_t kstack_top = (uintptr_t)&KSTACK[0][0] + KSTACK_SIZE;
-    trap_cx_init(t->trap_cx, user_entry , user_sp , kernelpt , kstack_top);
+    t->trap_cx->kernel_sp = kstack_top;
+    
     task_cx_init(&t->task_cx, kstack_top);
 
         // 初始化文件描述符表

@@ -183,6 +183,29 @@ int64_t sys_exec(TrapContext *old_cx, uint64_t path_u)
     }
     if (!ok) return -1;
 
+    // 1. 尝试从文件系统加载
+    File *file = fs_open_file(name, O_RDONLY);
+    if (file) {
+        // 要求：它必须是 FD_INODE 类型
+        if (file->type == FD_INODE && file->inner) {
+            // 静态缓冲区
+            static uint8_t elf_buf[128 * 1024]; 
+            size_t elf_size = file_read_all(file, elf_buf, sizeof(elf_buf));
+            fs_file_close(file);
+
+            if (elf_size > 0) {
+                // 加载 ELF
+                if (load_elf_for_task(t, elf_buf, elf_size, old_cx) == 0) {
+                    trap_return();
+                    return 0; // 不会到这
+                }
+            }
+        } else {
+            fs_file_close(file);
+        }
+    }
+
+    // 2. 回退到内置应用加载
     int app_id = app_find_by_name(name);
     if (app_id < 0) {
         // Try parsing as number
@@ -199,37 +222,15 @@ int64_t sys_exec(TrapContext *old_cx, uint64_t path_u)
          return -1;
     }
 
-    // ★★★ 关键补丁：先释放旧的用户地址空间 ★★★
-    user_pagetable_destroy(&t->user_pt);
-    t->user_satp = 0;
-    t->trap_cx   = NULL;
-
-    // 旧的 kernel_satp / 内核栈
-    uint64_t  kernel_satp = old_cx->kernel_satp;
-    uintptr_t kstack_top  = t->kstack_top;
-
-    // 重建用户地址空间
-    user_pagetable_build(app_id, &t->user_pt, &t->trap_cx, &t->user_satp);
-
-    TrapContext *cx = t->trap_cx;
-    // 清寄存器
-    for (int i = 0; i < 32; i++) {
-        cx->x[i] = 0;
+    const uint8_t *app_data = app_get_data(app_id);
+    size_t app_size = app_get_size(app_id);
+    if (app_data && app_size > 0) {
+        if (load_elf_for_task(t, app_data, app_size, old_cx) == 0) {
+            trap_return();
+            return 0;
+        }
     }
-    cx->x[2]  = USER_STACK_TOP;
-    cx->sepc  = USER_CODE_START;
-
-    uint64_t sstatus = r_sstatus();
-    sstatus &= ~(1ULL << 8);   // SPP=U
-    sstatus |=  (1ULL << 5);   // SPIE=1
-    cx->sstatus      = sstatus;
-    cx->kernel_satp  = kernel_satp;
-    cx->trap_handler = (uint64_t)trap_handler;
-    cx->kernel_sp    = kstack_top;
-
-    // 这里直接跳回用户态，不再返回
-    trap_return();
-    return 0;   // 不会到这
+    return -1;
 }
 
 int64_t sys_waitpid(int pid, uint64_t exit_code_u)

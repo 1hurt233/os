@@ -64,3 +64,11 @@ void  task_close_all_files(struct Task *t);
 
 // 给 syscall.c 用的 close 接口（关闭当前进程的某个 fd）
 long sys_close_fd(int fd);
+
+// 新增：从 OSInode 读取全部内容（只给内核用）
+// 需要暴露 OSInode 的定义给外部吗？这里用 void* 规避，或者在 .c 里实现
+// 简单起见，我们在 fs.h 不暴露 OSInode，但暴露这个 helper，让调用者传 File* 进来
+// 或者直接把 File->inner 强转。为了类型安全，这里最好还是要在 .h 暴露一点 OSInode 的概念，或者把函数参数改成 File*
+// 我们按 fs_info4.txt 建议，参数是 OSInode*，但这需要 OSInode 对外可见。
+// 为了不破坏封装，我们可以改成 osinode_read_all(File *f, ...)
+size_t file_read_all(File *f, uint8_t *buf, size_t buf_cap);

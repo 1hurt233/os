@@ -49,7 +49,7 @@ static void k_memset(void *dst, int c, unsigned long n)
     while (n--) *p++ = (unsigned char)c;
 }
 
-static uintptr_t alloc_frame(void) // 分配一页内存
+uintptr_t alloc_frame(void) // 分配一页内存
 {
     frame_allocator_init();
 
@@ -77,7 +77,7 @@ static uintptr_t alloc_frame(void) // 分配一页内存
     return pa;
 }
 
-static void free_frame(uintptr_t pa)
+void free_frame(uintptr_t pa)
 {
     if (pa == 0) return;
 
@@ -225,6 +225,10 @@ void pt_map(PageTable *pt, uintptr_t va, uintptr_t pa, uint64_t flags)
 /* ------------  内核页表构建 & 启用分页 ------------ */
 //给内核创建一个 Sv39 根页表，并把一段物理内存做“VA = PA”的恒等映射
 extern char strampoline[];
+// 暴露内核页表
+static PageTable k_pt;
+static int k_pt_inited = 0;
+
 void kernel_pagetable_init(PageTable *pt)
 {
     // 分配一个根页表
@@ -260,6 +264,17 @@ void kernel_pagetable_init(PageTable *pt)
                   PTE_R | PTE_X | PTE_V);  // U bit 清零（用户不能直接执行）
 
     k_puts("[mmu] kernel pagetable init done\n");
+    
+    // 保存一份全局副本，或者调用者传进来的 pt 就是全局的？
+    // main.c 里定义了 PageTable kpt; kernel_pagetable_init(&kpt);
+    // 我们这里直接用全局变量
+    k_pt = *pt;
+    k_pt_inited = 1;
+}
+
+PageTable *get_kernel_pagetable(void) {
+    if (!k_pt_inited) return NULL; // Should panic
+    return &k_pt;
 }
 
 void mmu_enable(PageTable *pt)

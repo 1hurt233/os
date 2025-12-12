@@ -46,6 +46,13 @@ void user_pagetable_destroy(PageTable *pt);
 
 uintptr_t user_va_to_kva(PageTable *pt, uintptr_t va);
 
+// 暴露物理内存分配接口
+uintptr_t alloc_frame(void);
+void free_frame(uintptr_t pa);
+
+// 获取内核全局页表
+PageTable *get_kernel_pagetable(void);
+
 /* ---- 地址空间布局常量 ---- */
 #define USER_CODE_START    0x00400000UL         // app 代码 VA
 #define USER_STACK_TOP     0x00800000UL

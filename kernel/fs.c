@@ -2,6 +2,7 @@
 #include "fs.h"
 #include "task.h"
 #include "sbi.h"
+#include "efs.h"
 
 // 这里假设 syscall.c 里已经有 copy_to_user / copy_from_user
 extern int copy_to_user(PageTable *pt, uintptr_t u_dst,
@@ -10,155 +11,14 @@ extern int copy_from_user(PageTable *pt, void *k_dst,
                           uintptr_t u_src, size_t len);
 
 /*======================================================================
- *               简易内存文件系统 & OSInode 抽象
- *
- * 这一部分对应 rCore 第六章里：
- *   - OSInode / OSInodeInner
- *   - open_file(name, flags)
- *   - 给 File 抽象实现 read / write
- *
- * 不同的是：这里底层不是 easy-fs + 磁盘，而是一个“内存里的玩具 FS”：
- *   - 用一个静态数组 MemFile 表示所有文件
- *   - 每个文件有名字 + 固定大小的数据区
- *   - 方便你先把“接口层”打通，后面再换成真正的 easy-fs
+ *               简易文件系统适配层 & OSInode 抽象
  *====================================================================*/
-
-// --------- 小工具：本地 memcpy/memset，避免依赖 libc ---------
-
-static void fs_memset(void *dst, int c, size_t n)
-{
-    unsigned char *p = (unsigned char *)dst;
-    while (n--) {
-        *p++ = (unsigned char)c;
-    }
-}
-
-static void fs_memcpy(void *dst, const void *src, size_t n)
-{
-    unsigned char *d = (unsigned char *)dst;
-    const unsigned char *s = (const unsigned char *)src;
-    while (n--) {
-        *d++ = *s++;
-    }
-}
-
-// --------- 内存中的“磁盘文件” ---------
-
-#define FS_MAX_FILES      16
-#define FS_MAX_NAME_LEN   32
-#define FS_MAX_FILE_SIZE  4096   // 每个文件最多 4KiB，够测试用
-
-typedef struct {
-    int     used;
-    char    name[FS_MAX_NAME_LEN];
-    size_t  size;
-    uint8_t data[FS_MAX_FILE_SIZE];
-} MemFile;
-
-static MemFile s_mem_files[FS_MAX_FILES];
-
-// 按名字查找已有文件
-static MemFile *memfile_find(const char *name)
-{
-    for (int i = 0; i < FS_MAX_FILES; i++) {
-        if (!s_mem_files[i].used) {
-            continue;
-        }
-        const char *a = s_mem_files[i].name;
-        const char *b = name;
-        int same = 1;
-        while (*a || *b) {
-            if (*a != *b) {
-                same = 0;
-                break;
-            }
-            a++;
-            b++;
-        }
-        if (same) {
-            return &s_mem_files[i];
-        }
-    }
-    return NULL;
-}
-
-// 创建新文件
-static MemFile *memfile_create(const char *name)
-{
-    for (int i = 0; i < FS_MAX_FILES; i++) {
-        if (!s_mem_files[i].used) {
-            MemFile *mf = &s_mem_files[i];
-            mf->used = 1;
-            mf->size = 0;
-            fs_memset(mf->data, 0, FS_MAX_FILE_SIZE);
-
-            // 拷贝文件名
-            size_t j = 0;
-            while (j + 1 < FS_MAX_NAME_LEN && name[j]) {
-                mf->name[j] = name[j];
-                j++;
-            }
-            mf->name[j] = '\0';
-            return mf;
-        }
-    }
-    return NULL;
-}
-
-// 清空文件内容（对应 rCore 里的 inode.clear()）
-static void memfile_clear(MemFile *mf)
-{
-    if (!mf) return;
-    mf->size = 0;
-    fs_memset(mf->data, 0, FS_MAX_FILE_SIZE);
-}
-
-// 从 offset 开始读 len 字节到 dst，返回实际读取字节数
-static size_t memfile_read_at(MemFile *mf, size_t offset,
-                              void *dst, size_t len)
-{
-    if (!mf) return 0;
-    if (offset >= mf->size) {
-        return 0;
-    }
-    size_t remain = mf->size - offset;
-    if (len > remain) {
-        len = remain;
-    }
-    if (len == 0) {
-        return 0;
-    }
-    fs_memcpy(dst, mf->data + offset, len);
-    return len;
-}
-
-// 从 offset 开始把 src 的 len 字节写入文件，返回实际写入字节数
-static size_t memfile_write_at(MemFile *mf, size_t offset,
-                               const void *src, size_t len)
-{
-    if (!mf) return 0;
-    if (offset >= FS_MAX_FILE_SIZE) {
-        return 0;
-    }
-    size_t space = FS_MAX_FILE_SIZE - offset;
-    if (len > space) {
-        len = space;
-    }
-    if (len == 0) {
-        return 0;
-    }
-    fs_memcpy(mf->data + offset, src, len);
-    if (mf->size < offset + len) {
-        mf->size = offset + len;
-    }
-    return len;
-}
 
 // --------- OSInode 抽象：一个“打开着”的文件 + 偏移量 ---------
 
 typedef struct {
     size_t   offset;   // 当前读写偏移
-    MemFile *memfile;  // 底层的“磁盘文件”
+    FsInode *inode;    // easy-fs 的 inode 句柄
 } OSInodeInner;
 
 typedef struct {
@@ -174,7 +34,7 @@ static uint8_t s_osinode_used[MAX_FD];
 static File    s_file_pool[MAX_FD];
 static uint8_t s_file_used[MAX_FD];
 
-static OSInode *osinode_alloc(MemFile *mf, int readable, int writable)
+static OSInode *osinode_alloc(FsInode *inode, int readable, int writable)
 {
     for (int i = 0; i < MAX_FD; i++) {
         if (!s_osinode_used[i]) {
@@ -182,7 +42,7 @@ static OSInode *osinode_alloc(MemFile *mf, int readable, int writable)
             s_osinode_pool[i].readable       = readable;
             s_osinode_pool[i].writable       = writable;
             s_osinode_pool[i].inner.offset   = 0;
-            s_osinode_pool[i].inner.memfile  = mf;
+            s_osinode_pool[i].inner.inode    = inode;
             return &s_osinode_pool[i];
         }
     }
@@ -195,7 +55,10 @@ static void osinode_free(OSInode *ino)
     for (int i = 0; i < MAX_FD; i++) {
         if (&s_osinode_pool[i] == ino) {
             s_osinode_used[i] = 0;
-            s_osinode_pool[i].inner.memfile = NULL;
+            if (s_osinode_pool[i].inner.inode) {
+                fs_inode_release(s_osinode_pool[i].inner.inode);
+            }
+            s_osinode_pool[i].inner.inode   = NULL;
             s_osinode_pool[i].inner.offset  = 0;
             break;
         }
@@ -242,9 +105,7 @@ static long inode_read(File *f, PageTable *upt,
                        uintptr_t u_buf, size_t len)
 {
     OSInode *osino = (OSInode *)f->inner;
-    if (!osino || !osino->inner.memfile) {
-        return -1;
-    }
+    if (!osino || !osino->inner.inode) return -1;
 
     OSInodeInner *inner = &osino->inner;
     size_t total = 0;
@@ -252,24 +113,19 @@ static long inode_read(File *f, PageTable *upt,
 
     while (total < len) {
         size_t chunk = len - total;
-        if (chunk > sizeof(kbuf)) {
-            chunk = sizeof(kbuf);
-        }
+        if (chunk > sizeof(kbuf)) chunk = sizeof(kbuf);
 
-        size_t n = memfile_read_at(inner->memfile, inner->offset,
-                                   kbuf, chunk);
-        if (n == 0) {
-            break;  // EOF
-        }
+        size_t n = fs_inode_read_at(inner->inode,
+                                    inner->offset,
+                                    kbuf, chunk);
+        if (n == 0) break;
 
         if (copy_to_user(upt, u_buf + total, kbuf, n) < 0) {
             return -1;
         }
-
         inner->offset += n;
         total += n;
     }
-
     return (long)total;
 }
 
@@ -277,9 +133,7 @@ static long inode_write(File *f, PageTable *upt,
                         uintptr_t u_buf, size_t len)
 {
     OSInode *osino = (OSInode *)f->inner;
-    if (!osino || !osino->inner.memfile) {
-        return -1;
-    }
+    if (!osino || !osino->inner.inode) return -1;
 
     OSInodeInner *inner = &osino->inner;
     size_t total = 0;
@@ -287,24 +141,20 @@ static long inode_write(File *f, PageTable *upt,
 
     while (total < len) {
         size_t chunk = len - total;
-        if (chunk > sizeof(kbuf)) {
-            chunk = sizeof(kbuf);
-        }
+        if (chunk > sizeof(kbuf)) chunk = sizeof(kbuf);
 
         if (copy_from_user(upt, kbuf, u_buf + total, chunk) < 0) {
             return -1;
         }
 
-        size_t n = memfile_write_at(inner->memfile, inner->offset,
-                                    kbuf, chunk);
-        if (n == 0) {
-            break;  // 文件写满
-        }
+        size_t n = fs_inode_write_at(inner->inode,
+                                     inner->offset,
+                                     kbuf, chunk);
+        if (n == 0) break;
 
         inner->offset += n;
         total += n;
     }
-
     return (long)total;
 }
 
@@ -325,39 +175,36 @@ static void openflags_to_rw(int flags, int *preadable, int *pwritable)
     *pwritable = w;
 }
 
-// 在“内存文件系统”里打开一个文件，返回挂好 OSInode 的 File*
+// 在 easy-fs 里打开一个文件，返回挂好 OSInode 的 File*
 File *fs_open_file(const char *name, int flags)
 {
     int readable = 0, writable = 0;
     openflags_to_rw(flags, &readable, &writable);
 
-    MemFile *mf = memfile_find(name);
+    FsInode *root = efs_root_inode();
+    FsInode *inode = fs_inode_find(root, name);
 
     if (flags & O_CREATE) {
-        if (mf) {
+        if (inode) {
             if (flags & O_TRUNC) {
-                memfile_clear(mf);
+                fs_inode_clear(inode);
             }
         } else {
-            mf = memfile_create(name);
-            if (!mf) {
-                return NULL;
-            }
+            inode = fs_inode_create(root, name);
+            if (!inode) return NULL;
         }
     } else {
-        if (!mf) {
-            // 不存在且没要求创建
+        if (!inode) {
             return NULL;
         }
         if (flags & O_TRUNC) {
-            memfile_clear(mf);
+            fs_inode_clear(inode);
         }
     }
 
-    OSInode *osino = osinode_alloc(mf, readable, writable);
-    if (!osino) {
-        return NULL;
-    }
+    // 构造 OSInode + File
+    OSInode *osino = osinode_alloc(inode, readable, writable);
+    if (!osino) return NULL;
 
     File *f = fs_file_alloc();
     if (!f) {
@@ -374,6 +221,49 @@ File *fs_open_file(const char *name, int flags)
     f->inner    = osino;
 
     return f;
+}
+
+// 从 OSInode 把整个文件读入 buf，返回实际大小；
+// 如果超过 buf 大小，返回 0 表示失败
+// 适配 fs.h 声明：参数改成 File*
+size_t file_read_all(File *f, uint8_t *buf, size_t buf_cap)
+{
+    if (!f || f->type != FD_INODE || !f->inner) {
+        return 0;
+    }
+    OSInode *osino = (OSInode *)f->inner;
+    if (!osino->inner.inode) {
+        return 0;
+    }
+
+    size_t total = 0;
+    uint8_t tmp[512];
+
+    // 保存原来的 offset，读完再恢复，避免影响别处顺序读写
+    size_t saved_off = osino->inner.offset;
+    osino->inner.offset = 0;
+
+    while (1) {
+        size_t n = fs_inode_read_at(osino->inner.inode,
+                                    osino->inner.offset,
+                                    tmp, sizeof(tmp));
+        if (n == 0) {
+            break;  // EOF
+        }
+        if (total + n > buf_cap) {
+            total = 0;      // 表示出错
+            break;
+        }
+        // 简易 memcpy
+        for (size_t i = 0; i < n; i++) {
+            buf[total + i] = tmp[i];
+        }
+        osino->inner.offset += n;
+        total += n;
+    }
+
+    osino->inner.offset = saved_off;
+    return total;
 }
 
 /*======================================================================
@@ -542,4 +432,41 @@ long sys_close_fd(int fd)
     }
 
     return 0;
+}
+
+void test_read_one_script(void)
+{
+    // 这里路径按测例盘的实际结构调整
+    const char *path = "/musl/basic_testcode.sh";
+
+    File *f = fs_open_file(path, O_RDONLY);
+    if (!f) {
+        k_puts("open failed\r\n");
+        return;
+    }
+
+    static uint8_t buf[4096];
+    size_t n = file_read_all(f, buf, sizeof(buf) - 1);
+    buf[n] = '\0';
+
+    k_puts("read bytes: ");
+    char hex[16];
+    int i = 0;
+    size_t v = n;
+    if (v == 0) hex[i++] = '0';
+    else {
+        while(v > 0) {
+            int d = v % 16;
+            hex[i++] = (d < 10) ? ('0' + d) : ('a' + d - 10);
+            v /= 16;
+        }
+    }
+    while(i > 0) { char c=hex[--i]; char s[2]={c,0}; k_puts(s); }
+    k_puts("\r\n");
+
+    k_puts("== first chunk of script ==\r\n");
+    k_puts((char *)buf);
+    k_puts("\r\n== end ==\r\n");
+
+    fs_file_close(f);
 }

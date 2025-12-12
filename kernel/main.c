@@ -1,4 +1,3 @@
-
 // kernel/main.c
 #include "sbi.h"
 #include "app.h"
@@ -7,35 +6,35 @@
 #include "timer.h"
 #include "mmu.h"
 #include "csr.h"
+#include "efs.h"
 
 void os_main(void)
 {
-
-    // 1. trap 入口
     trap_init();
 
-    // 2. 多道程序加载
-    app_load_all();
+    // ---- ext4 + fs 自检（可以保留一个选项开关）----
+    efs_init_ramfs();
+    efs_list_root();
+    // test_read_one_script();  // 自检好了之后，可以注释掉或放到调试开关里
 
+    // ---- 正式启动路径：恢复你原来注释掉的这段 ----
+    // 2. 多道程序加载（如果你现在不靠 easy-fs 就可以改写这部分）
+    app_load_all();   // 这个按你后面打通 ext4 再讨论要不要
 
-    
-
-    // 构建内核页表并启用 Sv39（恒等映射 0x8020_0000..0x8100_0000）
+    // 3. 内核页表 + Sv39
     PageTable kpt;
     kernel_pagetable_init(&kpt);
     mmu_enable(&kpt);
 
     task_init(&kpt);
 
-    w_stvec(TRAMPOLINE);  
+    // 使用 TRAMPOLINE 作为 trap 入口
+    w_stvec(TRAMPOLINE);
 
-
-    //  开启时钟中断 + 设置第一次触发时间
     enable_timer_interrupt();
     set_next_trigger();
 
-    //  启动第一个任务
-    task_run_first();
+    task_run_first();     // 不再返回
 
     while (1) { }
 }

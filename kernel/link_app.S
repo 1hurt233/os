@@ -32,61 +32,61 @@ _app_names:
     .global app_0_start
     .global app_0_end
 app_0_start:
-    .incbin "/home/os/Desktop/workplace/hurtos/user/target/ch5b_initproc.bin"
+    .incbin "/home/os/Desktop/workplace/hurtos/user/target/ch5b_initproc.elf"
 app_0_end:
 
     .section .data
     .global app_1_start
     .global app_1_end
 app_1_start:
-    .incbin "/home/os/Desktop/workplace/hurtos/user/target/ch5b_user_shell.bin"
+    .incbin "/home/os/Desktop/workplace/hurtos/user/target/ch5b_user_shell.elf"
 app_1_end:
 
     .section .data
     .global app_2_start
     .global app_2_end
 app_2_start:
-    .incbin "/home/os/Desktop/workplace/hurtos/user/target/ch5b_exit.bin"
+    .incbin "/home/os/Desktop/workplace/hurtos/user/target/ch5b_exit.elf"
 app_2_end:
 
     .section .data
     .global app_3_start
     .global app_3_end
 app_3_start:
-    .incbin "/home/os/Desktop/workplace/hurtos/user/target/ch5b_forktest_simple.bin"
+    .incbin "/home/os/Desktop/workplace/hurtos/user/target/ch5b_forktest_simple.elf"
 app_3_end:
 
     .section .data
     .global app_4_start
     .global app_4_end
 app_4_start:
-    .incbin "/home/os/Desktop/workplace/hurtos/user/target/ch5b_forktest.bin"
+    .incbin "/home/os/Desktop/workplace/hurtos/user/target/ch5b_forktest.elf"
 app_4_end:
 
     .section .data
     .global app_5_start
     .global app_5_end
 app_5_start:
-    .incbin "/home/os/Desktop/workplace/hurtos/user/target/app0.bin"
+    .incbin "/home/os/Desktop/workplace/hurtos/user/target/app0.elf"
 app_5_end:
 
     .section .data
     .global app_6_start
     .global app_6_end
 app_6_start:
-    .incbin "/home/os/Desktop/workplace/hurtos/user/target/app1.bin"
+    .incbin "/home/os/Desktop/workplace/hurtos/user/target/app1.elf"
 app_6_end:
 
     .section .data
     .global app_7_start
     .global app_7_end
 app_7_start:
-    .incbin "/home/os/Desktop/workplace/hurtos/user/target/app_test_open.bin"
+    .incbin "/home/os/Desktop/workplace/hurtos/user/target/app_test_open.elf"
 app_7_end:
 
     .section .data
     .global app_8_start
     .global app_8_end
 app_8_start:
-    .incbin "/home/os/Desktop/workplace/hurtos/user/target/app2.bin"
+    .incbin "/home/os/Desktop/workplace/hurtos/user/target/app2.elf"
 app_8_end:

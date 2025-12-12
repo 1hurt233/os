@@ -27,4 +27,14 @@ void app_load_all(void);
 // 根据名字查找 app_id
 int app_find_by_name(const char *name);
 
+// 暴露内置应用的元数据，供 fs_inject_apps 使用
+size_t app_get_size(int app_id);
+const uint8_t *app_get_data(int app_id);
+const char *app_get_name(int app_id);
+
+struct Task;
+struct TrapContext;
+// 通用 ELF 加载器
+int load_elf_for_task(struct Task *t, const uint8_t *elf_data, size_t elf_size, struct TrapContext *cx);
+
 #endif
