@@ -1,0 +1,267 @@
+解释========== START test_exit ==========
+exit ERR.
+========== END test_exit ==========
+[kernel] sys_exit -> task_exit_current
+TRAP scause=0x000000000000000c stval=0x0000000000001cca sepc=0x0000000000001cca
+else TRAP 用户源码如下：#include "stdio.h"
+#include "stdlib.h"
+#include "unistd.h"
+
+/*
+ * 测试成功则输出：
+ * "exit OK."
+ * 测试失败则输出：
+ * "exit ERR."
+ */
+void test_exit(void){
+    TEST_START(__func__);
+    int cpid, waitret, wstatus;
+    cpid = fork();
+    assert(cpid != -1);
+    if(cpid == 0){
+        exit(0);
+    }else{
+        waitret = wait(&wstatus);
+        if(waitret == cpid) printf("exit OK.\n");
+        else printf("exit ERR.\n");
+    }
+    TEST_END(__func__);
+}
+
+int main(void){
+    test_exit();
+    return 0;
+}
+已思考 7m 53s
+
+先把现象拆开两块说：
+
+为什么 exit ERR.？
+
+为什么后面又出现 TRAP scause=0x…0c？
+
+一、exit ERR. 的原因：你的 sys_waitpid 是“非阻塞一次性查一下”，和 libc 期望的语义不一致
+
+用户态代码逻辑是：
+
+cpid = fork();
+assert(cpid != -1);
+if (cpid == 0) {
+    exit(0);
+} else {
+    waitret = wait(&wstatus);
+    if(waitret == cpid) printf("exit OK.\n");
+    else printf("exit ERR.\n");
+}
+
+
+按 POSIX / Linux 语义：
+
+fork()：父进程得到子 pid（>0），子进程得到 0；
+
+子进程 exit(0)；
+
+父进程调用 wait(&wstatus)：
+
+会 阻塞，直到某个子进程结束；
+
+返回值应该是“结束的那个子进程的 pid”，也就是 cpid；
+
+所以正常情况应该打印 exit OK.。
+
+而你内核里的实现是这样的（我帮你看了 sys_waitpid）：
+
+int64_t sys_waitpid(int pid, uint64_t exit_code_u)
+{
+    Task *parent = task_current();
+    int   found_child = 0;
+
+    // 遍历所有任务，找 parent_pid == parent->pid 的
+    for (size_t i = 0; i < TASK_MANAGER.num_app; i++) {
+        Task *t = &TASK_MANAGER.tasks[i];
+        if (t->status == TASK_UNINIT) continue;
+        if (t->parent_pid != parent->pid) continue;
+
+        // 到这里说明是子进程
+        if (pid != -1 && t->pid != pid) {
+            continue;
+        }
+        found_child = 1;
+
+        if (t->status == TASK_EXITED) {
+            // 子进程已经退出了，可以“收尸”
+            if (exit_code_u != 0) {
+                PageTable *upt = current_user_pagetable();
+                if (upt && copy_to_user(upt, exit_code_u,
+                                        &t->exit_code,
+                                        sizeof(int32_t)) < 0) {
+                    // 拷贝失败就直接视作错误
+                    return -1;
+                }
+            }
+            int child_pid = t->pid;
+            // 释放这个 slot，供以后 fork 复用
+            t->status = TASK_UNINIT;
+            return child_pid;
+        }
+    }
+
+    if (!found_child) {
+        return -1;    // 根本没有这样的子进程
+    }
+    return -2;        // 有子进程，但都没退出
+}
+
+
+注意最后两行的语义：
+
+没有子进程 → 返回 -1
+
+有子进程，但都还没退出 → 返回 -2（这是你自定义的返回码）
+
+但 libc（musl/glibc）里 wait() 的实现一般是用 wait4(-1, &status, 0, NULL) 之类的 syscall 封装：
+
+内核应该 阻塞，直到有子进程退出，然后返回子 pid；
+
+如果 syscall 返回负数（错误），libc 会把返回值变成 -1，并设置 errno；
+比如内核返回 -2，libc 会认为是错误，最终 wait() 在 C 里看到的返回值是 -1。
+
+所以实际流程大概是这样：
+
+父进程 fork() 成功，cpid > 0；
+
+子进程立刻 exit(0)，但父进程紧接着直接调用 wait(&wstatus)；
+
+父进程调用的是 SYS_wait4，你在内核里把这个 syscall id 映射成了 sys_waitpid(...)；
+
+这时很可能子进程还没来得及真正跑到 exit() 那里（或调度顺序正好如此）：
+
+sys_waitpid 扫描到子进程存在（found_child = 1），但是 t->status != TASK_EXITED；
+
+所以走到最后，返回 -2；
+
+libc 看到返回值 < 0，按 Linux 约定把它当错误处理：
+
+设置 errno = 2（或其他），
+
+wait() 返回 -1；
+
+用户态 waitret = wait(&wstatus); 得到的是 -1，显然不等于 cpid，
+所以打印的是 exit ERR.。
+
+核心问题：你的 sys_waitpid 是“一次性 non-blocking 查询”，而 Linux 语义是“阻塞直到有子进程退出”。
+
+怎么修？
+
+最直接的修法：让 sys_waitpid 阻塞，直到有一个子进程进入 TASK_EXITED 状态。
+
+可以在当前函数里做一个循环，遇到“有子但没退出”的情况，就调度一下，再重试，比如：
+
+int64_t sys_waitpid(int pid, uint64_t exit_code_u)
+{
+    for (;;) {
+        Task *parent = task_current();
+        int   found_child = 0;
+
+        for (size_t i = 0; i < TASK_MANAGER.num_app; i++) {
+            Task *t = &TASK_MANAGER.tasks[i];
+            if (t->status == TASK_UNINIT) continue;
+            if (t->parent_pid != parent->pid) continue;
+
+            if (pid != -1 && t->pid != pid) continue;
+            found_child = 1;
+
+            if (t->status == TASK_EXITED) {
+                // child 已经退出，拷贝 exit_code
+                if (exit_code_u != 0) {
+                    PageTable *upt = current_user_pagetable();
+                    if (upt && copy_to_user(upt, exit_code_u,
+                                            &t->exit_code,
+                                            sizeof(int32_t)) < 0) {
+                        return -1;
+                    }
+                }
+                int child_pid = t->pid;
+                t->status = TASK_UNINIT;   // 回收 slot
+                return child_pid;
+            }
+        }
+
+        if (!found_child) {
+            // 根本没有子进程，和 Linux 的 ECHILD 语义一致
+            return -1;
+        }
+
+        // 有子进程，但都还没退出 —— 当前进程应该“睡一下”
+        // 简单做法：让出 CPU，等下一轮调度
+        task_yield_current();
+        // 重新进来会继续 for(;;) 循环，再查一次
+    }
+}
+
+
+这样：
+
+如果子进程已经先退出了，第一次就能立刻返回 child_pid；
+
+如果子进程还没退出，父进程会不断 task_yield_current()，给子进程机会跑到 exit()；
+
+一旦子进程调用了 sys_exit，状态变成 TASK_EXITED，父进程下一次进入 sys_waitpid 时就能“收尸”，并返回正确的 cpid；
+
+测试代码里只调用一次 wait()，也能成功拿到 cpid，输出就会变成 exit OK.。
+
+二、TRAP scause=0x…0c 的含义：用户态在执行一个非法地址（指令页异常）
+
+你看到的日志：
+
+[kernel] sys_exit -> task_exit_current
+TRAP scause=0x000000000000000c stval=0x0000000000001cca sepc=0x0000000000001cca
+else TRAP
+
+
+scause = 0xC（十进制 12）在 RISC-V 里表示：Instruction page fault（指令页异常）；
+
+stval = 0x1cca：出错的虚拟地址；
+
+sepc = 0x1cca：当时要执行指令的 PC，也就是同一个非法地址。
+
+结合你的内核地址布局：
+
+正常用户代码入口一般在 USER_CODE_START = 0x00400000 往上；
+
+0x0000000000001cca 这么小的地址，肯定不在你映射的用户代码/栈范围内；
+
+所以这个 trap 的直接含义就是：
+
+CPU 正在 U 态尝试从地址 0x1cca 取指，结果那一页没映射，于是触发了“指令页异常”。
+
+这类问题通常是下面几种情况之一：
+
+给用户态恢复了一个错误的 sepc / TrapContext
+
+比如某个任务的 trap_cx->sepc 被写坏成了垃圾值（0x1cca）；
+
+trap_return() 在恢复用户态时用的就是这个错误的 PC，于是一回到 U 态就马上炸。
+
+调度到了一个没有正确初始化 trap_cx / user_satp 的任务
+
+find_next_task() 只看 status == TASK_READY，但如果某个任务的 trap_cx 还是 NULL 或者页表没建好，trap_return() 也会跳到未映射的地方。
+
+退出时回收页表后又错误地切回了这个任务
+
+在 task_exit_current() 里你会执行：
+
+user_pagetable_destroy(&t_curr->user_pt);
+t_curr->user_satp = 0;
+t_curr->trap_cx   = NULL;
+t_curr->status    = TASK_EXITED;
+
+
+理论上 EXITED 的任务不应该再被调度；
+
+如果哪一步调度逻辑有 bug，把一个 EXITED / 未初始化的 slot 当成 READY 任务去跑，就极容易出现这种“PC 指到乱七八糟位置”的指令页异常。
+
+这块要完全定位，需要你再贴一点 完整的调度日志（比如在 find_next_task、task_yield_current、task_exit_current 前后打印当前 pid 和状态），我就可以帮你精确指出是哪一个任务在被错误调度。
+
+但就当前信息，最大块的逻辑问题是第 1 部分：sys_waitpid 不阻塞导致 exit ERR.。
+建议你先按上面的方式把 sys_waitpid 改成“阻塞直到有子进程退出”，确认 test_exit 能打印 exit OK.，然后如果 TRAP 0xC 仍然出现，我们再专门针对调度和 exit 后的任务状态一起排查。

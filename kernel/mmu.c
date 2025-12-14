@@ -240,10 +240,11 @@ void kernel_pagetable_init(PageTable *pt)
     k_memset((void *)root_pa, 0, PAGE_SIZE);
     pt->root_ppn = root_pa >> 12;
 
-    // 这里我们先简单粗暴地把 [0x80200000, 0x81000000) 做恒等映射
-    // 够覆盖内核 + app + 用户栈
+    // 这里把内核可用的物理内存区间做恒等映射（VA = PA）。
+    // 必须覆盖 alloc_frame() 可能返回的所有页帧，否则内核对 (void*)pa 的读写会触发缺页。
+    // frame_allocator_init() 里我们把 frame_alloc_end 设置为 0x80200000 + 128MiB。
     uintptr_t start = 0x80200000UL;
-    uintptr_t end   = 0x81000000UL;
+    uintptr_t end   = 0x80200000UL + (128UL << 20);  // [0x80200000, 0x88200000)
 
     for (uintptr_t pa = start; pa < end; pa += PAGE_SIZE) {
         uint64_t flags = PTE_R | PTE_W | PTE_X ;
@@ -254,6 +255,17 @@ void kernel_pagetable_init(PageTable *pt)
         }
 
         pt_map(pt, pa, pa, flags);
+    }
+
+    // Map VirtIO MMIO (needed after enabling paging).
+    // virtio-blk driver accesses VIRTIO0_BASE = 0x10001000.
+    // If we don't map this region in kernel page table, any disk I/O after
+    // Sv39 enabled will trigger a page fault in S-mode.
+    {
+        const uintptr_t VIRTIO0_BASE = 0x10001000UL;
+        const uintptr_t mmio_pa = VIRTIO0_BASE & ~(PAGE_SIZE - 1);
+        const uintptr_t mmio_va = mmio_pa;
+        pt_map(pt, mmio_va, mmio_pa, PTE_R | PTE_W);
     }
 
         // 2. 专门映射 trampoline：VA=TRAMPOLINE, PA=strampoline 所在页

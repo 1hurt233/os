@@ -29,7 +29,7 @@ static char g_mount_point[] = "/";
 // offset 0x555c2000 is approx 1.3GB. My 1GB limit (2*1024*1024) was too small!
 // 0x40000000 = 1073741824 (1GB).
 // 0x555c2000 = 1432166400 (1.33GB).
-#define PH_BLOCK_COUNT (4 * 1024 * 1024)
+#define PH_BLOCK_COUNT (8 * 1024 * 1024)
 
 // === Simple Heap for lwext4 ===
 #define HEAP_SIZE (2 * 1024 * 1024)
@@ -268,6 +268,7 @@ void efs_list_dir(const char *path)
         k_puts("  ");
         k_puts((const char *)de->name);
         if (de->inode_type == EXT4_DE_DIR) k_puts("/");
+        else if (de->inode_type == EXT4_DE_SYMLINK) k_puts("@"); // symlink
         k_puts("\r\n");
     }
     ext4_dir_close(&dir);
@@ -276,10 +277,5 @@ void efs_list_dir(const char *path)
 void efs_list_root(void)
 {
     efs_list_dir("/");
-    efs_list_dir("/musl");
-}
-
-void fs_inject_apps(void)
-{
-    // 对 ext4 无意义：以前往 easy-fs 注入内置 app，这里可以留空
+    efs_list_dir("/musl/basic");
 }

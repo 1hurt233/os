@@ -194,6 +194,7 @@ void task_init(PageTable *kernelpt)
     // 简单起见，手动修正：
     uintptr_t kstack_top = (uintptr_t)&KSTACK[0][0] + KSTACK_SIZE;
     t->trap_cx->kernel_sp = kstack_top;
+    t->kstack_top = kstack_top;
     
     task_cx_init(&t->task_cx, kstack_top);
 

@@ -5,6 +5,7 @@
 
 #define VIRTIO_BLK_SECTOR_SIZE 512
 
+//发现并初始化 virtio-mmio 的块设备，完成特性协商、建队列（virtqueue）。
 void virtio_blk_init(void);
 
 // 读 count 个扇区（每扇区 512B），从 sector 开始

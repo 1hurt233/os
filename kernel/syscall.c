@@ -6,6 +6,7 @@
 #include "app.h"
 #include "csr.h"
 #include "fs.h"
+#include "string.h"
 
 static int copy_from_user(PageTable *upt,
                           void *k_dst,
@@ -170,42 +171,108 @@ int64_t sys_exec(TrapContext *old_cx, uint64_t path_u)
     PageTable *upt = current_user_pagetable();
     if (!upt) return -1;
 
-    char name[64];
-    if (copy_from_user(upt, name, path_u, sizeof(name)-1) < 0) {
+    // 路径缓冲区：支持 exec("/xxx/hello")，同时也给相对路径留空间
+    char name[128];
+    if (copy_from_user(upt, name, path_u, sizeof(name) - 1) < 0) {
         return -1;
     }
-    name[sizeof(name)-1] = '\0';
+    name[sizeof(name) - 1] = '\0';
 
-    // 处理结尾 '\0'
+    // 确认用户字符串在缓冲区内有 '\0'
     int ok = 0;
     for (int i = 0; i < (int)sizeof(name); i++) {
         if (name[i] == '\0') { ok = 1; break; }
     }
     if (!ok) return -1;
 
-    // 1. 尝试从文件系统加载
-    File *file = fs_open_file(name, O_RDONLY);
-    if (file) {
-        // 要求：它必须是 FD_INODE 类型
-        if (file->type == FD_INODE && file->inner) {
-            // 静态缓冲区
-            static uint8_t elf_buf[128 * 1024]; 
-            size_t elf_size = file_read_all(file, elf_buf, sizeof(elf_buf));
-            fs_file_close(file);
+    // ----------------------------
+    // Trim whitespace / CRLF
+    // ----------------------------
+    // QEMU/SBI console input often ends with '\r' (CR) and/or '\n' (LF).
+    // If the user shell forwards the raw token to exec, the path may become
+    // "hello\r" or "/musl/hello\r". This is *not* visible in plain prints,
+    // but ext4 lookup will fail with ENOENT.
+    //
+    // We defensively trim both leading and trailing whitespaces here.
 
-            if (elf_size > 0) {
-                // 加载 ELF
-                if (load_elf_for_task(t, elf_buf, elf_size, old_cx) == 0) {
-                    trap_return();
-                    return 0; // 不会到这
-                }
-            }
+    // 1) Drop leading spaces/tabs.
+    size_t lead = 0;
+    while (name[lead] == ' ' || name[lead] == '\t' || name[lead] == '\r' || name[lead] == '\n') {
+        lead++;
+    }
+    if (lead > 0) {
+        size_t j = 0;
+        while (name[lead + j] != '\0') {
+            name[j] = name[lead + j];
+            j++;
+        }
+        name[j] = '\0';
+    }
+
+    // 2) Drop trailing spaces/tabs/CR/LF.
+    size_t nlen = strlen(name);
+    while (nlen > 0) {
+        char c = name[nlen - 1];
+        if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+            name[nlen - 1] = '\0';
+            nlen--;
         } else {
-            fs_file_close(file);
+            break;
         }
     }
 
-    // 2. 回退到内置应用加载
+    // Treat empty as invalid.
+    if (name[0] == '\0') {
+        return -1;
+    }
+
+    // 1) Route-B：绝对路径直接走 ext4 按段装载
+    if (name[0] == '/') {
+        if (load_elf_for_task_from_ext4(t, name, old_cx) == 0) {
+            trap_return();
+            return 0;
+        }
+        // 用户显式给了绝对路径，就不要再去“猜”内置 app 名字了
+        return -1;
+    }
+
+    // 2) 相对路径：
+    //    - 如果 name 里已经包含 '/'，我们尝试把它当作相对根目录："musl/hello" -> "/musl/hello"
+    //    - 否则按常用目录搜索：/musl/<name>, /glibc/<name>
+    char pathbuf[160];
+    int has_slash = 0;
+    for (const char *p = name; *p; p++) {
+        if (*p == '/') { has_slash = 1; break; }
+    }
+
+    if (has_slash) {
+        size_t nlen = strlen(name);
+        if (1 + nlen < sizeof(pathbuf)) {
+            pathbuf[0] = '/';
+            strcpy(&pathbuf[1], name);
+            if (load_elf_for_task_from_ext4(t, pathbuf, old_cx) == 0) {
+                trap_return();
+                return 0;
+            }
+        }
+    } else {
+        const char *prefixes[] = { "/musl/", "/glibc/" };
+        for (int i = 0; i < 2; i++) {
+            const char *pre = prefixes[i];
+            size_t plen = strlen(pre);
+            size_t nlen = strlen(name);
+            if (plen + nlen < sizeof(pathbuf)) {
+                strcpy(pathbuf, pre);
+                strcpy(pathbuf + plen, name);
+                if (load_elf_for_task_from_ext4(t, pathbuf, old_cx) == 0) {
+                    trap_return();
+                    return 0;
+                }
+            }
+        }
+    }
+
+    // 3) 回退到内置应用加载（按名字或数字）
     int app_id = app_find_by_name(name);
     if (app_id < 0) {
         // Try parsing as number

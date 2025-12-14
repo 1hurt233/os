@@ -6,7 +6,7 @@
 #include <stdint.h>
 
 #define MAX_APP_NUM       16
-#define APP_BASE_ADDRESS  0x80400000UL   // 用户程序加载地址
+#define APP_BASE_ADDRESS  0x81000000UL   // 用户程序加载地址
 #define APP_SIZE_LIMIT    0x20000UL      // 单个 app 最大大小（按需改）
 
 // void batch_init(void);
@@ -36,5 +36,9 @@ struct Task;
 struct TrapContext;
 // 通用 ELF 加载器
 int load_elf_for_task(struct Task *t, const uint8_t *elf_data, size_t elf_size, struct TrapContext *cx);
+
+// Route-B: 从 ext4 文件（路径）直接按段装载 ELF 到用户页表（不需要整文件缓冲）
+// 成功返回 0，失败返回 <0。
+int load_elf_for_task_from_ext4(struct Task *t, const char *path, struct TrapContext *old_cx);
 
 #endif

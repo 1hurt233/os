@@ -9,7 +9,10 @@
 #define VIRTIO0_BASE 0x10001000UL
 
 // legacy VirtIO MMIO 寄存器
+
+//MagicValue 固定 0x74726976 ('virt')
 #define VIRTIO_MMIO_MAGIC_VALUE       0x000
+//Version 2（MMIO）
 #define VIRTIO_MMIO_VERSION           0x004
 #define VIRTIO_MMIO_DEVICE_ID         0x008
 #define VIRTIO_MMIO_VENDOR_ID         0x00c
@@ -134,6 +137,7 @@ static int alloc3(int idx[3])
     }
     return 0;
 }
+
 
 void virtio_blk_init(void)
 {
