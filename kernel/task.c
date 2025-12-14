@@ -6,6 +6,18 @@
 #include "fs.h"
 #include "app.h" // load_elf_for_task
 
+static void task_set_cwd(Task *t, const char *cwd)
+{
+    if (!t) return;
+    // 默认值：根目录
+    const char *src = (cwd && cwd[0]) ? cwd : "/";
+    size_t i = 0;
+    for (; i + 1 < sizeof(t->cwd) && src[i] != '\0'; i++) {
+        t->cwd[i] = src[i];
+    }
+    t->cwd[i] = '\0';
+}
+
 // 每个任务的内核栈大小
 #define KSTACK_SIZE  0x4000UL        // 16 KiB
 #define USTACK_SIZE 0x4000UL  // 16KiB
@@ -140,6 +152,10 @@ void task_init(PageTable *kernelpt)
     t->pid        = alloc_pid();
     t->parent_pid = -1;       // 初始 app 暂时认为没有父进程
     t->exit_code  = 0;
+    task_set_cwd(t, "/");
+    t->brk = 0;
+    t->brk_min = 0;
+    t->mmap_base = 0x40000000UL;
 
     // 使用 load_elf_for_task 初始化 initproc
     // 0 号 app 是 ch5b_initproc

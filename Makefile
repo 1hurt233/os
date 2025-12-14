@@ -1,5 +1,15 @@
 # ========= 工具链 =========
-CROSS_COMPILE ?= riscv64-unknown-elf-
+# autotest-for-oskernel 会在项目根目录执行 `make all` 进行编译。
+# 建议输出 `kernel-rv`（以及可选的 `kernel-la`）。
+#
+# CROSS_COMPILE 可由外部覆盖；未设置时自动探测可用工具链前缀。
+ifeq ($(origin CROSS_COMPILE), undefined)
+CROSS_COMPILE := $(shell \
+	if command -v riscv64-unknown-elf-gcc >/dev/null 2>&1; then echo riscv64-unknown-elf-; \
+	elif command -v riscv64-linux-musl-gcc >/dev/null 2>&1; then echo riscv64-linux-musl-; \
+	elif command -v riscv64-linux-gnu-gcc >/dev/null 2>&1; then echo riscv64-linux-gnu-; \
+	else echo riscv64-unknown-elf-; fi)
+endif
 
 CC      = $(CROSS_COMPILE)gcc
 AS      = $(CROSS_COMPILE)gcc      # 用 gcc 当汇编器，方便带上 -march/-mabi
@@ -51,7 +61,7 @@ LWEXT4_OBJS := $(LWEXT4_SRCS:%.c=$(OUT_DIR)/%.o)
 CFLAGS += -I$(LWEXT4_DIR)/include -I$(SRC_DIR) -DLWEXT4_NO_STDIO \
           -DCONFIG_USE_DEFAULT_CFG=1 \
           -DCONFIG_HAVE_OWN_ERRNO=1 \
-          -DCONFIG_DEBUG_PRINTF=1 \
+          -DCONFIG_DEBUG_PRINTF=0 \
           -DCONFIG_DEBUG_ASSERT=0 \
           -DCONFIG_USE_USER_MALLOC=1
 
@@ -64,8 +74,28 @@ OBJS = $(SRCS_ASM:$(SRC_DIR)/%.S=$(OUT_DIR)/%.o) \
 ELF = $(OUT_DIR)/os.elf
 BIN = $(OUT_DIR)/os.bin
 
-# ========= 默认目标 =========
-all: $(BIN)
+KERNEL_RV := kernel-rv
+KERNEL_LA := kernel-la
+
+# ========= 默认目标（比赛评测入口）=========
+.PHONY: all
+all: $(KERNEL_RV) $(KERNEL_LA)
+
+.PHONY: user
+user:
+	$(MAKE) -C user all CROSS_COMPILE=$(CROSS_COMPILE)
+
+# link_app.S 里 incbin 依赖 user/target/*.elf，先构建用户程序
+$(OUT_DIR)/link_app.o: user
+
+$(KERNEL_RV): $(BIN)
+	cp $< $@
+
+# 说明：当前仓库只实现了 RISC-V 版本。为了兼容评测脚本可能尝试启动 `kernel-la`，
+# 这里生成一个占位文件（非 LoongArch 可执行内核，无法通过 la 测试）。
+$(KERNEL_LA): $(ELF)
+	@echo "[WARN] kernel-la is a placeholder (LoongArch not implemented)"
+	cp $< $@
 
 # 1) 先链接出 ELF
 $(ELF): $(OBJS) $(SRC_DIR)/os.ld
@@ -93,13 +123,13 @@ $(OUT_DIR)/%.o: $(SRC_DIR)/%.S
 # ========= 清理 =========
 .PHONY: clean
 clean:
-	rm -rf $(OUT_DIR)/*.o $(OUT_DIR)/os.elf $(OUT_DIR)/os.bin
+	rm -rf $(OUT_DIR) $(KERNEL_RV) $(KERNEL_LA)
 
 
 run:
 	qemu-system-riscv64 -machine virt -nographic -bios opensbi.bin -device loader,file=target/os.bin,addr=0x80200000
 
-SDCARD_IMG := sdcard-rv.img
+SDCARD_IMG := ./img/sdcard-rv.img
 $(SDCARD_IMG):
 	wget https://github.com/oscomp/testsuits-for-oskernel/releases/download/pre-20250615/sdcard-rv.img.xz
 	unxz sdcard-rv.img.xz

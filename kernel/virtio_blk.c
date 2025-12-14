@@ -1,6 +1,7 @@
 // kernel/virtio_blk.c
 #include "virtio_blk.h"
 #include "sbi.h"
+#include "csr.h"
 #include "string.h"
 #include <stdint.h>
 #include <stddef.h>
@@ -16,26 +17,35 @@
 #define VIRTIO_MMIO_VERSION           0x004
 #define VIRTIO_MMIO_DEVICE_ID         0x008
 #define VIRTIO_MMIO_VENDOR_ID         0x00c
-#define VIRTIO_MMIO_HOST_FEATURES     0x010
-#define VIRTIO_MMIO_HOST_FEATURES_SEL 0x014
-#define VIRTIO_MMIO_GUEST_FEATURES    0x020
-#define VIRTIO_MMIO_GUEST_FEATURES_SEL 0x024
-#define VIRTIO_MMIO_GUEST_PAGE_SIZE   0x028
+#define VIRTIO_MMIO_HOST_FEATURES     0x010   // DeviceFeatures
+#define VIRTIO_MMIO_HOST_FEATURES_SEL 0x014   // DeviceFeaturesSel
+#define VIRTIO_MMIO_GUEST_FEATURES    0x020   // DriverFeatures
+#define VIRTIO_MMIO_GUEST_FEATURES_SEL 0x024  // DriverFeaturesSel
+#define VIRTIO_MMIO_GUEST_PAGE_SIZE   0x028   // legacy only
 #define VIRTIO_MMIO_QUEUE_SEL         0x030
 #define VIRTIO_MMIO_QUEUE_NUM_MAX     0x034
 #define VIRTIO_MMIO_QUEUE_NUM         0x038
-#define VIRTIO_MMIO_QUEUE_ALIGN       0x03c
-#define VIRTIO_MMIO_QUEUE_PFN         0x040
+#define VIRTIO_MMIO_QUEUE_ALIGN       0x03c   // legacy only
+#define VIRTIO_MMIO_QUEUE_PFN         0x040   // legacy only
+#define VIRTIO_MMIO_QUEUE_READY       0x044   // modern only
 #define VIRTIO_MMIO_QUEUE_NOTIFY      0x050
 #define VIRTIO_MMIO_INTERRUPT_STATUS  0x060
 #define VIRTIO_MMIO_INTERRUPT_ACK     0x064
 #define VIRTIO_MMIO_STATUS            0x070
+// modern only: queue addresses
+#define VIRTIO_MMIO_QUEUE_DESC_LOW    0x080
+#define VIRTIO_MMIO_QUEUE_DESC_HIGH   0x084
+#define VIRTIO_MMIO_QUEUE_DRIVER_LOW  0x090
+#define VIRTIO_MMIO_QUEUE_DRIVER_HIGH 0x094
+#define VIRTIO_MMIO_QUEUE_DEVICE_LOW  0x0a0
+#define VIRTIO_MMIO_QUEUE_DEVICE_HIGH 0x0a4
 
 // status 位
 #define VIRTIO_STATUS_ACKNOWLEDGE 1
 #define VIRTIO_STATUS_DRIVER      2
 #define VIRTIO_STATUS_DRIVER_OK   4
 #define VIRTIO_STATUS_FEATURES_OK 8
+#define VIRTIO_STATUS_FAILED      128
 
 #define VIRTIO_DEV_ID_BLOCK 2
 
@@ -102,6 +112,45 @@ static struct {
     uint8_t status[QUEUE_SIZE];
 } g_disk; // No need for extra align attribute if virtq is aligned
 
+static inline void mmio_write64(uint32_t off_low, uint64_t val)
+{
+    mmio_write32(off_low, (uint32_t)(val & 0xffffffffu));
+    mmio_write32(off_low + 4, (uint32_t)(val >> 32));
+}
+
+static inline uint64_t mmio_read64(uint32_t off_low)
+{
+    uint64_t lo = mmio_read32(off_low);
+    uint64_t hi = mmio_read32(off_low + 4);
+    return lo | (hi << 32);
+}
+
+static inline uint64_t mmio_read_features64(void)
+{
+    mmio_write32(VIRTIO_MMIO_HOST_FEATURES_SEL, 0);
+    uint64_t lo = mmio_read32(VIRTIO_MMIO_HOST_FEATURES);
+    mmio_write32(VIRTIO_MMIO_HOST_FEATURES_SEL, 1);
+    uint64_t hi = mmio_read32(VIRTIO_MMIO_HOST_FEATURES);
+    return lo | (hi << 32);
+}
+
+static inline uint64_t mmio_read_driver_features64(void)
+{
+    mmio_write32(VIRTIO_MMIO_GUEST_FEATURES_SEL, 0);
+    uint64_t lo = mmio_read32(VIRTIO_MMIO_GUEST_FEATURES);
+    mmio_write32(VIRTIO_MMIO_GUEST_FEATURES_SEL, 1);
+    uint64_t hi = mmio_read32(VIRTIO_MMIO_GUEST_FEATURES);
+    return lo | (hi << 32);
+}
+
+static inline void mmio_write_features64(uint64_t features)
+{
+    mmio_write32(VIRTIO_MMIO_GUEST_FEATURES_SEL, 0);
+    mmio_write32(VIRTIO_MMIO_GUEST_FEATURES, (uint32_t)(features & 0xffffffffu));
+    mmio_write32(VIRTIO_MMIO_GUEST_FEATURES_SEL, 1);
+    mmio_write32(VIRTIO_MMIO_GUEST_FEATURES, (uint32_t)(features >> 32));
+}
+
 static int alloc_desc(void)
 {
     if (g_disk.num_free == 0)
@@ -158,17 +207,72 @@ void virtio_blk_init(void)
     mmio_write32(VIRTIO_MMIO_STATUS,
                  VIRTIO_STATUS_ACKNOWLEDGE | VIRTIO_STATUS_DRIVER);
 
-    mmio_write32(VIRTIO_MMIO_GUEST_FEATURES_SEL, 0);
-    mmio_write32(VIRTIO_MMIO_GUEST_FEATURES, 0);
+    // 版本 1: legacy virtio-mmio
+    // 版本 2: modern virtio-mmio（virtio 1.0）
+    if (ver == 2) {
+        uint64_t dev_features = mmio_read_features64();
+        uint64_t driver_features = 0;
+        // modern 设备必须协商 VIRTIO_F_VERSION_1 (bit 32)
+        const uint64_t VIRTIO_F_VERSION_1 = (1ULL << 32);
+        if (dev_features & VIRTIO_F_VERSION_1) {
+            driver_features |= VIRTIO_F_VERSION_1;
+        } else {
+            // 不支持 modern 特性，直接失败
+            mmio_write32(VIRTIO_MMIO_STATUS, VIRTIO_STATUS_FAILED);
+            k_puts("virtio-blk: VERSION_1 not offered\r\n");
+            return;
+        }
+        mmio_write_features64(driver_features);
 
-    mmio_write32(VIRTIO_MMIO_GUEST_PAGE_SIZE, PAGE_SIZE);
+        uint32_t status = mmio_read32(VIRTIO_MMIO_STATUS);
+        status |= VIRTIO_STATUS_FEATURES_OK;
+        mmio_write32(VIRTIO_MMIO_STATUS, status);
+
+        // 设备会在拒绝时清除 FEATURES_OK
+        status = mmio_read32(VIRTIO_MMIO_STATUS);
+        if ((status & VIRTIO_STATUS_FEATURES_OK) == 0) {
+            mmio_write32(VIRTIO_MMIO_STATUS, status | VIRTIO_STATUS_FAILED);
+            k_puts("virtio-blk: FEATURES_OK rejected\r\n");
+            return;
+        }
+    } else {
+        // legacy：不协商任何 feature
+        mmio_write32(VIRTIO_MMIO_GUEST_FEATURES_SEL, 0);
+        mmio_write32(VIRTIO_MMIO_GUEST_FEATURES, 0);
+    }
+
+    if (ver == 1) {
+        mmio_write32(VIRTIO_MMIO_GUEST_PAGE_SIZE, PAGE_SIZE);
+    }
 
     mmio_write32(VIRTIO_MMIO_QUEUE_SEL, 0);
+    uint32_t qmax = mmio_read32(VIRTIO_MMIO_QUEUE_NUM_MAX);
+    if (qmax < QUEUE_SIZE) {
+        k_puts("virtio-blk: queue too small\r\n");
+        mmio_write32(VIRTIO_MMIO_STATUS, mmio_read32(VIRTIO_MMIO_STATUS) | VIRTIO_STATUS_FAILED);
+        return;
+    }
     mmio_write32(VIRTIO_MMIO_QUEUE_NUM, QUEUE_SIZE);
-    mmio_write32(VIRTIO_MMIO_QUEUE_ALIGN, PAGE_SIZE); // Standard 4096
+    if (ver == 1) {
+        mmio_write32(VIRTIO_MMIO_QUEUE_ALIGN, PAGE_SIZE); // Standard 4096
+        uintptr_t paddr = (uintptr_t)&g_disk.vq;
+        mmio_write32(VIRTIO_MMIO_QUEUE_PFN, (uint32_t)(paddr / PAGE_SIZE));
+    } else if (ver == 2) {
+        // modern：分别写 desc/avail/used 的物理地址，并置 QueueReady
+        uintptr_t desc_pa  = (uintptr_t)&g_disk.vq.desc[0];
+        uintptr_t avail_pa = (uintptr_t)&g_disk.vq.avail;
+        uintptr_t used_pa  = (uintptr_t)&g_disk.vq.used;
 
-    uintptr_t paddr = (uintptr_t)&g_disk.vq;
-    mmio_write32(VIRTIO_MMIO_QUEUE_PFN, (uint32_t)(paddr / PAGE_SIZE));
+        mmio_write64(VIRTIO_MMIO_QUEUE_DESC_LOW, (uint64_t)desc_pa);
+        mmio_write64(VIRTIO_MMIO_QUEUE_DRIVER_LOW, (uint64_t)avail_pa);
+        mmio_write64(VIRTIO_MMIO_QUEUE_DEVICE_LOW, (uint64_t)used_pa);
+
+        mmio_write32(VIRTIO_MMIO_QUEUE_READY, 1);
+    } else {
+        k_puts("virtio-blk: unknown mmio version\r\n");
+        mmio_write32(VIRTIO_MMIO_STATUS, mmio_read32(VIRTIO_MMIO_STATUS) | VIRTIO_STATUS_FAILED);
+        return;
+    }
 
     for (int i = 0; i < QUEUE_SIZE; i++) {
         g_disk.free[i] = 1;
@@ -189,6 +293,10 @@ static int virtio_blk_rw(uint64_t sector, void *buf, uint32_t count, int write)
         return -1;
     }
     int head = idx[0];
+
+    // 先记录 used.idx，避免设备“秒回”导致我们错过变化
+    volatile uint16_t *p_used_idx = &g_disk.vq.used.idx;
+    uint16_t last_idx = *p_used_idx;
 
     struct virtio_blk_req *req = &g_disk.req[head];
     req->type = write ? 1 : 0;
@@ -227,13 +335,12 @@ static int virtio_blk_rw(uint64_t sector, void *buf, uint32_t count, int write)
 
     __sync_synchronize();
     mmio_write32(VIRTIO_MMIO_QUEUE_NOTIFY, 0);
-
-    volatile uint16_t *p_used_idx = &g_disk.vq.used.idx;
-    uint16_t last_idx = *p_used_idx;
     
-    long loops = 0;
-    for (;;) {
-        // __sync_synchronize(); 
+    const uint64_t timeout_ticks = 10000000ULL; // ~1s if timebase is 10MHz
+    const uint64_t start_ticks = r_time();
+
+    for (uint64_t loops = 0;; loops++) {
+        __sync_synchronize();
         if (*p_used_idx != last_idx) {
             int ok = (g_disk.status[head] == 0);
             free_desc(idx[0]);
@@ -241,11 +348,30 @@ static int virtio_blk_rw(uint64_t sector, void *buf, uint32_t count, int write)
             free_desc(idx[2]);
             return ok ? 0 : -1;
         }
-        
-        loops++;
-        if (loops > 10000000) {
-            k_puts("virtio_blk: timeout\r\n");
-            return -1;
+
+        // avoid rdtime overhead on every iteration
+        if ((loops & 0x3fffULL) == 0) {
+            uint64_t now_ticks = r_time();
+            if (now_ticks - start_ticks > timeout_ticks) {
+                k_puts("virtio_blk: timeout\r\n");
+                k_puts("  used.idx=");
+                k_puthex(*p_used_idx);
+                k_puts(" last=");
+                k_puthex(last_idx);
+                k_puts(" avail.idx=");
+                k_puthex(g_disk.vq.avail.idx);
+                k_puts(" req.status=");
+                k_puthex(g_disk.status[head]);
+                k_puts("\r\n");
+
+                virtio_blk_dump_regs();
+
+                // 超时也要释放描述符，避免后续 IO 全部失败
+                free_desc(idx[0]);
+                free_desc(idx[1]);
+                free_desc(idx[2]);
+                return -1;
+            }
         }
     }
 }
@@ -258,4 +384,57 @@ int virtio_blk_read(uint64_t sector, void *buf, uint32_t count)
 int virtio_blk_write(uint64_t sector, const void *buf, uint32_t count)
 {
     return virtio_blk_rw(sector, (void *)buf, count, 1);
+}
+
+void virtio_blk_dump_regs(void)
+{
+    uint32_t magic = mmio_read32(VIRTIO_MMIO_MAGIC_VALUE);
+    uint32_t ver = mmio_read32(VIRTIO_MMIO_VERSION);
+    uint32_t devid = mmio_read32(VIRTIO_MMIO_DEVICE_ID);
+    uint32_t vendor = mmio_read32(VIRTIO_MMIO_VENDOR_ID);
+    uint32_t status = mmio_read32(VIRTIO_MMIO_STATUS);
+    uint32_t isr = mmio_read32(VIRTIO_MMIO_INTERRUPT_STATUS);
+
+    k_puts("[virtio-blk] mmio dump\r\n");
+    k_puts("  MAGIC="); k_puthex(magic);
+    k_puts(" VERSION="); k_puthex(ver);
+    k_puts(" DEVICE_ID="); k_puthex(devid);
+    k_puts(" VENDOR_ID="); k_puthex(vendor);
+    k_puts("\r\n");
+    k_puts("  STATUS="); k_puthex(status);
+    k_puts(" ISR="); k_puthex(isr);
+    k_puts("\r\n");
+
+    uint64_t host_features = mmio_read_features64();
+    uint64_t driver_features = mmio_read_driver_features64();
+    k_puts("  HOST_FEATURES="); k_puthex((uintptr_t)host_features);
+    k_puts(" DRIVER_FEATURES="); k_puthex((uintptr_t)driver_features);
+    k_puts("\r\n");
+
+    uint32_t saved_qsel = mmio_read32(VIRTIO_MMIO_QUEUE_SEL);
+    mmio_write32(VIRTIO_MMIO_QUEUE_SEL, 0);
+    uint32_t qmax = mmio_read32(VIRTIO_MMIO_QUEUE_NUM_MAX);
+    uint32_t qnum = mmio_read32(VIRTIO_MMIO_QUEUE_NUM);
+    k_puts("  QUEUE0: NUM_MAX="); k_puthex(qmax);
+    k_puts(" NUM="); k_puthex(qnum);
+    if (ver == 1) {
+        uint32_t align = mmio_read32(VIRTIO_MMIO_QUEUE_ALIGN);
+        uint32_t pfn = mmio_read32(VIRTIO_MMIO_QUEUE_PFN);
+        uint32_t pagesz = mmio_read32(VIRTIO_MMIO_GUEST_PAGE_SIZE);
+        k_puts(" ALIGN="); k_puthex(align);
+        k_puts(" PFN="); k_puthex(pfn);
+        k_puts(" PAGE_SIZE="); k_puthex(pagesz);
+    } else if (ver == 2) {
+        uint32_t ready = mmio_read32(VIRTIO_MMIO_QUEUE_READY);
+        uint64_t desc = mmio_read64(VIRTIO_MMIO_QUEUE_DESC_LOW);
+        uint64_t driver = mmio_read64(VIRTIO_MMIO_QUEUE_DRIVER_LOW);
+        uint64_t device = mmio_read64(VIRTIO_MMIO_QUEUE_DEVICE_LOW);
+        k_puts(" READY="); k_puthex(ready);
+        k_puts("\r\n");
+        k_puts("    DESC="); k_puthex((uintptr_t)desc);
+        k_puts(" DRIVER="); k_puthex((uintptr_t)driver);
+        k_puts(" DEVICE="); k_puthex((uintptr_t)device);
+    }
+    k_puts("\r\n");
+    mmio_write32(VIRTIO_MMIO_QUEUE_SEL, saved_qsel);
 }

@@ -14,8 +14,8 @@ void os_main(void)
 
     // ---- ext4 + fs 自检（可以保留一个选项开关）----
     efs_init_ramfs();
-    efs_list_root();
-    test_read_one_script();  // 自检好了之后，可以注释掉或放到调试开关里
+    // efs_list_root();
+    // test_read_one_script();  // 自检好了之后，可以注释掉或放到调试开关里
 
     // ---- 正式启动路径：恢复你原来注释掉的这段 ----
     // 2. 多道程序加载（如果你现在不靠 easy-fs 就可以改写这部分）

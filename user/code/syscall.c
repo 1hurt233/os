@@ -33,8 +33,25 @@ static inline long syscall3(long id, long arg0, long arg1, long arg2)
     return a0;
 }
 
+static inline long syscall4(long id, long arg0, long arg1, long arg2, long arg3)
+{
+    register long a0 asm("a0") = arg0;
+    register long a1 asm("a1") = arg1;
+    register long a2 asm("a2") = arg2;
+    register long a3 asm("a3") = arg3;
+    register long a7 asm("a7") = id;
+
+    asm volatile(
+        "ecall"
+        : "+r"(a0)
+        : "r"(a1), "r"(a2), "r"(a3), "r"(a7)
+        : "memory"
+    );
+    return a0;
+}
+
 enum {
-    SYSCALL_OPEN    = 56,
+    SYSCALL_OPENAT  = 56,
     SYSCALL_CLOSE   = 57,
     SYSCALL_READ    = 63,
     SYSCALL_WRITE   = 64,
@@ -60,10 +77,14 @@ long sys_write(long fd, const void *buf, long len)
                     len);
 }
 
+long sys_openat(long dirfd, const char *path, int flags, int mode)
+{
+    return syscall4(SYSCALL_OPENAT, dirfd, (long)path, flags, mode);
+}
+
 long sys_open(const char *path, int flags)
 {
-    // 第三个参数 mode 暂时不用
-    return syscall3(SYSCALL_OPEN, (long)path, flags, 0);
+    return sys_openat(AT_FDCWD, path, flags, 0);
 }
 
 long sys_close(long fd)

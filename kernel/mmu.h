@@ -32,6 +32,7 @@ void mmu_enable(PageTable *pt);
 
 // 低层接口：在 pt 中插入 VA->PA 的映射 (flags 包含 R/W/X/V/U 等)
 void pt_map(PageTable *pt, uintptr_t va, uintptr_t pa, uint64_t flags);
+void pt_unmap(PageTable *pt, uintptr_t va);
 
 // 计算 satp = MODE(8,Sv39) | PPN
 uint64_t make_satp(PageTable *pt);

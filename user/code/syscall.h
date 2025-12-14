@@ -4,6 +4,10 @@
 
 #include <stdint.h>
 
+#ifndef AT_FDCWD
+#define AT_FDCWD (-100)
+#endif
+
 typedef struct {
     uint64_t sec;
     uint64_t usec;
@@ -12,6 +16,7 @@ typedef struct {
 long sys_write(long fd, const void *buf, long len);
 long sys_read(long fd, void *buf, long len);
 long sys_open(const char *path, int flags);
+long sys_openat(long dirfd, const char *path, int flags, int mode);
 long sys_close(long fd);
 void sys_exit(int code);
 void sys_yield(void);

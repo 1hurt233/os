@@ -2,6 +2,17 @@
 #ifndef __SBI_H__
 #define __SBI_H__
 
+// SBI error codes (a0)
+#define SBI_SUCCESS 0
+#define SBI_ERR_NOT_SUPPORTED (-2)
+
+// SRST reset types/reasons
+#define SBI_SRST_RESET_TYPE_SHUTDOWN 0
+#define SBI_SRST_RESET_TYPE_COLD_REBOOT 1
+#define SBI_SRST_RESET_TYPE_WARM_REBOOT 2
+#define SBI_SRST_RESET_REASON_NONE 0
+#define SBI_SRST_RESET_REASON_SYSFAIL 1
+
 enum sbi_ext_id {
 	SBI_EXT_0_1_SET_TIMER = 0x0,                    // 设置定时器
 	SBI_EXT_0_1_CONSOLE_PUTCHAR = 0x1,              // 输出一个字符

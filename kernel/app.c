@@ -383,17 +383,17 @@ static int load_elf_for_task_with_reader(Task *t, ElfReader *rd,
         return -1;
     }
 
-    k_puts("ELF magic: ");
-k_puthex8(ehdr.e_ident[0]); k_putc(' ');
-k_puthex8(ehdr.e_ident[1]); k_putc(' ');
-k_puthex8(ehdr.e_ident[2]); k_putc(' ');
-k_puthex8(ehdr.e_ident[3]); k_putc('\n');
+//     k_puts("ELF magic: ");
+// k_puthex8(ehdr.e_ident[0]); k_putc(' ');
+// k_puthex8(ehdr.e_ident[1]); k_putc(' ');
+// k_puthex8(ehdr.e_ident[2]); k_putc(' ');
+// k_puthex8(ehdr.e_ident[3]); k_putc('\n');
 
-k_puts("e_machine="); k_puthex(ehdr.e_machine);
-k_puts(" e_phentsize="); k_puthex(ehdr.e_phentsize);
-k_puts(" e_phnum="); k_puthex(ehdr.e_phnum);
-k_puts(" file_size="); k_puthex(rd->size);
-k_putc('\n');
+// k_puts("e_machine="); k_puthex(ehdr.e_machine);
+// k_puts(" e_phentsize="); k_puthex(ehdr.e_phentsize);
+// k_puts(" e_phnum="); k_puthex(ehdr.e_phnum);
+// k_puts(" file_size="); k_puthex(rd->size);
+// k_putc('\n');
 
     if (ehdr.e_ident[0] != 0x7f || ehdr.e_ident[1] != 'E' ||
         ehdr.e_ident[2] != 'L'  || ehdr.e_ident[3] != 'F') {
@@ -427,6 +427,7 @@ k_putc('\n');
     pt_map(&t->user_pt, TRAMPOLINE, tramp_pa, PTE_R | PTE_X);
 
     // 5) 遍历 Program Headers 并加载
+    uintptr_t max_end = 0; // 用于初始化 brk：记录所有 LOAD 段末尾的最大值
     for (int i = 0; i < ehdr.e_phnum; i++) {
         Elf64_Phdr ph;
         uint64_t ph_off = ehdr.e_phoff + (uint64_t)i * (uint64_t)ehdr.e_phentsize;
@@ -441,6 +442,9 @@ k_putc('\n');
         uint64_t filesz = ph.p_filesz;
         uint64_t offset = ph.p_offset;
         uint32_t flags  = ph.p_flags;
+
+        uintptr_t seg_end = (uintptr_t)(vaddr + memsz);
+        if (seg_end > max_end) max_end = seg_end;
 
         // map flags
         uint64_t map_flags = PTE_U;
@@ -471,9 +475,19 @@ k_putc('\n');
         }
     }
 
+    // 初始化 brk：默认堆顶从程序数据段末尾开始
+    uintptr_t stack_bottom = USER_STACK_TOP - USER_STACK_SIZE;
+    if (max_end >= stack_bottom) {
+        // 理论上不应发生，兜底避免堆/栈重叠
+        max_end = (stack_bottom > 0) ? (stack_bottom - 1) : 0;
+    }
+    t->brk_min = max_end;
+    t->brk = max_end;
+    t->mmap_base = 0x40000000UL;
+
     // 6) 映射用户栈（使用 mmu.h 的统一常量）
     uintptr_t stack_top = USER_STACK_TOP;
-    uintptr_t stack_bottom = stack_top - USER_STACK_SIZE;
+    stack_bottom = stack_top - USER_STACK_SIZE;
     for (uintptr_t va = stack_bottom; va < stack_top; va += PAGE_SIZE) {
         uintptr_t pa = alloc_frame();
         if (!pa) return -1;

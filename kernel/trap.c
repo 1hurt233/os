@@ -92,6 +92,36 @@ void trap_handler(void)
         uint64_t syscall_id = cx->x[17];     // a7
 
         switch (syscall_id) {
+        case SYSCALL_DUP: {
+            int oldfd = (int)cx->x[10];
+            cx->x[10] = sys_dup(oldfd);
+            break;
+        }
+        case SYSCALL_DUP3: {
+            int oldfd = (int)cx->x[10];
+            int newfd = (int)cx->x[11];
+            int flags = (int)cx->x[12];
+            cx->x[10] = sys_dup3(oldfd, newfd, flags);
+            break;
+        }
+        case SYSCALL_GETCWD: {
+            uint64_t buf_u  = cx->x[10];
+            uint64_t size_u = cx->x[11];
+            cx->x[10] = sys_getcwd(buf_u, size_u);
+            break;
+        }
+        case SYSCALL_CHDIR: {
+            uint64_t path_u = cx->x[10];
+            cx->x[10] = sys_chdir(path_u);
+            break;
+        }
+        case SYSCALL_MKDIRAT: {
+            int64_t  dirfd  = (int64_t)cx->x[10];
+            uint64_t path_u = cx->x[11];
+            uint64_t mode   = cx->x[12];
+            cx->x[10] = sys_mkdirat(dirfd, path_u, mode);
+            break;
+        }
         case SYSCALL_WRITE: {
             uint64_t fd  = cx->x[10];
             uint64_t buf = cx->x[11];
@@ -99,11 +129,12 @@ void trap_handler(void)
             cx->x[10] = sys_write(fd, buf, len);
             break;
         }
-        case SYSCALL_OPEN: {
-            uint64_t path  = cx->x[10];
-            uint64_t flags = cx->x[11];
-            uint64_t mode  = cx->x[12];
-            cx->x[10] = sys_open(path, flags, mode);
+        case SYSCALL_OPENAT: {
+            int64_t  dirfd = (int64_t)cx->x[10];
+            uint64_t path  = cx->x[11];
+            uint64_t flags = cx->x[12];
+            uint64_t mode  = cx->x[13];
+            cx->x[10] = sys_openat(dirfd, path, flags, mode);
             break;
         }
         case SYSCALL_CLOSE: {
@@ -118,8 +149,49 @@ void trap_handler(void)
             cx->x[10] = sys_read(fd, buf, len);
             break;
         }
+        case SYSCALL_NANOSLEEP: {
+            uint64_t req_u = cx->x[10];
+            uint64_t rem_u = cx->x[11];
+            cx->x[10] = sys_nanosleep(req_u, rem_u);
+            break;
+        }
+        case SYSCALL_UMOUNT2: {
+            uint64_t dir_u = cx->x[10];
+            uint64_t flags = cx->x[11];
+            cx->x[10] = sys_umount2(dir_u, flags);
+            break;
+        }
+        case SYSCALL_MOUNT: {
+            uint64_t dev_u    = cx->x[10];
+            uint64_t dir_u    = cx->x[11];
+            uint64_t fstype_u = cx->x[12];
+            uint64_t flags    = cx->x[13];
+            uint64_t data_u   = cx->x[14];
+            cx->x[10] = sys_mount(dev_u, dir_u, fstype_u, flags, data_u);
+            break;
+        }
+        case SYSCALL_UNLINKAT: {
+            int64_t dirfd = (int64_t)cx->x[10];
+            uint64_t path_u = cx->x[11];
+            uint64_t flags  = cx->x[12];
+            cx->x[10] = sys_unlinkat(dirfd, path_u, flags);
+            break;
+        }
+        case SYSCALL_GETDENTS: {
+            int fd = (int)cx->x[10];
+            uint64_t dirp_u = cx->x[11];
+            uint64_t len = cx->x[12];
+            cx->x[10] = sys_getdents64(fd, dirp_u, len);
+            break;
+        }
+        case SYSCALL_PIPE2: {
+            uint64_t fds_u = cx->x[10];
+            uint64_t flags = cx->x[11];
+            cx->x[10] = sys_pipe2(fds_u, flags);
+            break;
+        }
         case SYSCALL_EXIT: {
-            k_puts("[kernel] sys_exit -> task_exit_current\n");
+            // k_puts("[kernel] sys_exit -> task_exit_current\n");
             task_exit_current(cx);          // 不会返回
             break;
         }
@@ -137,8 +209,19 @@ void trap_handler(void)
             cx->x[10] = sys_getpid();
             break;
         }
-        case SYSCALL_FORK: {
-            cx->x[10] = sys_fork(cx);
+        case SYSCALL_GETPPID: {
+            cx->x[10] = sys_getppid();
+            break;
+        }
+        case SYSCALL_FSTAT: {
+            int fd = (int)cx->x[10];
+            uint64_t stat_u = cx->x[11];
+            cx->x[10] = sys_fstat(fd, stat_u);
+            break;
+        }
+        case SYSCALL_BRK: {
+            uint64_t addr_u = cx->x[10];
+            cx->x[10] = sys_brk(addr_u);
             break;
         }
         case SYSCALL_EXEC: {
@@ -150,6 +233,41 @@ void trap_handler(void)
             int pid = (int)cx->x[10];
             uint64_t exit_code_u = cx->x[11];
             cx->x[10] = sys_waitpid(pid, exit_code_u);
+            break;
+        }
+        case SYSCALL_UNAME: {
+            uint64_t buf_u = cx->x[10];
+            cx->x[10] = sys_uname(buf_u);
+            break;
+        }
+        case SYSCALL_TIMES: {
+            uint64_t tms_u = cx->x[10];
+            cx->x[10] = sys_times(tms_u);
+            break;
+        }
+        case SYSCALL_MMAP: {
+            uint64_t addr   = cx->x[10];
+            uint64_t len    = cx->x[11];
+            uint64_t prot   = cx->x[12];
+            uint64_t flags  = cx->x[13];
+            uint64_t fd     = cx->x[14];
+            uint64_t offset = cx->x[15];
+            cx->x[10] = sys_mmap(addr, len, prot, flags, fd, offset);
+            break;
+        }
+        case SYSCALL_MUNMAP: {
+            uint64_t addr = cx->x[10];
+            uint64_t len  = cx->x[11];
+            cx->x[10] = sys_munmap(addr, len);
+            break;
+        }
+        case SYSCALL_CLONE: {
+            uint64_t flags = cx->x[10];
+            uint64_t stack = cx->x[11];
+            uint64_t ptid  = cx->x[12];
+            uint64_t tls   = cx->x[13];
+            uint64_t ctid  = cx->x[14];
+            cx->x[10] = sys_clone(flags, stack, ptid, tls, ctid, cx);
             break;
         }
         default: {

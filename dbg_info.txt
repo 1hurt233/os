@@ -265,3 +265,9 @@ t_curr->status    = TASK_EXITED;
 
 但就当前信息，最大块的逻辑问题是第 1 部分：sys_waitpid 不阻塞导致 exit ERR.。
 建议你先按上面的方式把 sys_waitpid 改成“阻塞直到有子进程退出”，确认 test_exit 能打印 exit OK.，然后如果 TRAP 0xC 仍然出现，我们再专门针对调度和 exit 后的任务状态一起排查。
+
+
+write open read close openat getpid gettimeofday dup dup2 getppid fork wait waitpid execve uname times yield brk exit
+chdir/getcwd/mkdir_/sleep/mount/umount
+
+/musl/basic/write

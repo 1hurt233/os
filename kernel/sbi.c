@@ -50,7 +50,19 @@ int sbi_console_getchar(void)
 
 void sbi_shutdown(void)
 {
-    sbi_ecall(SBI_EXT_0_1_SHUTDOWN, 0, 0, 0, 0, 0, 0, 0);
+    // Legacy shutdown is widely supported (OpenSBI v0.7, etc.).
+    // Some newer firmwares may drop legacy shutdown, so fallback to SRST.
+    struct sbiret ret = sbi_ecall(SBI_EXT_0_1_SHUTDOWN, 0, 0, 0, 0, 0, 0, 0);
+    if (ret.error == SBI_ERR_NOT_SUPPORTED) {
+        sbi_ecall(SBI_EXT_SRST, 0,
+                  SBI_SRST_RESET_TYPE_SHUTDOWN,
+                  SBI_SRST_RESET_REASON_NONE,
+                  0, 0, 0, 0);
+    }
+    // If shutdown/reset returns, halt.
+    while (1) {
+        asm volatile ("wfi");
+    }
 }
 
 
@@ -73,6 +85,9 @@ void k_puthex(uintptr_t x) {
 }
 
 void sbi_set_timer(unsigned long stime_value) {
-    sbi_ecall(SBI_EXT_0_1_SET_TIMER, 0, stime_value,
-              0, 0, 0, 0, 0);
+    // Prefer standard TIME extension (SBI v0.2+), fallback to legacy set_timer.
+    struct sbiret ret = sbi_ecall(SBI_EXT_TIME, 0, stime_value, 0, 0, 0, 0, 0);
+    if (ret.error == SBI_ERR_NOT_SUPPORTED) {
+        sbi_ecall(SBI_EXT_0_1_SET_TIMER, 0, stime_value, 0, 0, 0, 0, 0);
+    }
 }

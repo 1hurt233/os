@@ -6,7 +6,7 @@
 #include "app.h"    // app_num / app_base
 #include "mmu.h" 
 #include "fs.h"
-#define MAX_FD 32   // 每个进程最多 32 个 fd，够用就行
+#define MAX_FD 256  // testsuit dup2 需要 fd=100
 
 typedef struct {
     uint64_t ra;
@@ -37,6 +37,16 @@ typedef struct Task {
     int         pid;          // 本进程 PID
     int         parent_pid;   // 父进程 PID（没有父亲时可设为 -1）
     int         exit_code;    // 退出码
+
+    // 当前工作目录（用于 AT_FDCWD 相对路径）；默认设置为“当前正在运行的可执行文件所在目录”
+    char        cwd[128];
+
+    // brk 堆顶（sys_brk 返回值）；brk_min 为本进程堆的最小起点（通常是 ELF 段末尾）
+    uintptr_t   brk;
+    uintptr_t   brk_min;
+
+    // mmap 分配起点
+    uintptr_t   mmap_base;
 
     struct File *fd_table[MAX_FD];
 } Task;
@@ -84,4 +94,3 @@ TrapContext *task_current_trap_cx(void);
 
 PageTable *current_user_pagetable(void);
 uint64_t   current_user_token(void);
-

@@ -3,6 +3,7 @@
 #include "virtio_blk.h"
 #include "sbi.h"
 #include "string.h"
+#include "task.h"   // MAX_FD
 
 #include <stdint.h>
 #include <stddef.h>
@@ -10,13 +11,129 @@
 // === 引入 lwext4 头文件 ===
 #include "ext4.h"
 #include "ext4_debug.h"
+#include "ext4_misc.h"
 
-// 我们先把 FsInode 简化成 “一条绝对路径”
-struct FsInode {
-    char path[128];
-};
+static FsInode s_root_inode;
 
-static struct FsInode s_root_inode;
+static void ext4_debug_dump_superblock(void)
+{
+    uint8_t sb_buf[1024] __attribute__((aligned(64)));
+    int io_rc = virtio_blk_read(2, sb_buf, 2); // ext4 superblock @ offset 1024
+    if (io_rc != 0) {
+        k_puts("[ext4] read superblock failed\r\n");
+        return;
+    }
+
+    const struct ext4_sblock *sb = (const struct ext4_sblock *)sb_buf;
+    uint16_t magic = ext4_get16(sb, magic);
+    uint32_t fcom = ext4_get32(sb, features_compatible);
+    uint32_t finc = ext4_get32(sb, features_incompatible);
+    uint32_t fro = ext4_get32(sb, features_read_only);
+    uint32_t log_bs = ext4_get32(sb, log_block_size);
+    uint16_t inode_size = ext4_get16(sb, inode_size);
+    uint16_t desc_size = ext4_get16(sb, desc_size);
+    uint16_t state = ext4_get16(sb, state);
+
+    uintptr_t block_size = 1024UL;
+    if (log_bs < 10) {
+        block_size <<= log_bs;
+    } else {
+        block_size = 0;
+    }
+
+    k_puts("[ext4] superblock\r\n");
+    k_puts("  magic="); k_puthex(magic);
+    k_puts(" state="); k_puthex(state);
+    k_puts(" block_size="); k_puthex(block_size);
+    k_puts(" inode_size="); k_puthex(inode_size);
+    k_puts(" desc_size="); k_puthex(desc_size);
+    k_puts("\r\n");
+
+    k_puts("  f_compat="); k_puthex(fcom);
+    k_puts(" f_incompat="); k_puthex(finc);
+    k_puts(" f_ro_compat="); k_puthex(fro);
+    k_puts("\r\n");
+
+    uint32_t sup_fcom = (uint32_t)CONFIG_SUPPORTED_FCOM;
+    uint32_t sup_finc = (uint32_t)CONFIG_SUPPORTED_FINCOM | (uint32_t)EXT_FINCOM_IGNORED;
+    uint32_t sup_fro = (uint32_t)CONFIG_SUPPORTED_FRO_COM;
+    uint32_t unsup_fcom = fcom & ~sup_fcom;
+    uint32_t unsup_finc = finc & ~sup_finc;
+    uint32_t unsup_fro = fro & ~sup_fro;
+
+    k_puts("  supported: f_compat="); k_puthex(sup_fcom);
+    k_puts(" f_incompat="); k_puthex(sup_finc);
+    k_puts(" f_ro_compat="); k_puthex(sup_fro);
+    k_puts("\r\n");
+
+    k_puts("  unsupported: f_compat="); k_puthex(unsup_fcom);
+    k_puts(" f_incompat="); k_puthex(unsup_finc);
+    k_puts(" f_ro_compat="); k_puthex(unsup_fro);
+    k_puts("\r\n");
+}
+
+// FsInode 静态池：最多同时持有 MAX_FD 个路径对象（与 fs.c 的文件池规模保持一致）
+static FsInode s_inode_pool[MAX_FD];
+static uint8_t s_inode_used[MAX_FD];
+
+static FsInode *inode_alloc(void)
+{
+    for (int i = 0; i < MAX_FD; i++) {
+        if (!s_inode_used[i]) {
+            s_inode_used[i] = 1;
+            memset(&s_inode_pool[i], 0, sizeof(s_inode_pool[i]));
+            return &s_inode_pool[i];
+        }
+    }
+    return NULL;
+}
+
+static void inode_free(FsInode *inode)
+{
+    if (!inode || inode == &s_root_inode) {
+        return;
+    }
+    for (int i = 0; i < MAX_FD; i++) {
+        if (&s_inode_pool[i] == inode) {
+            s_inode_used[i] = 0;
+            memset(&s_inode_pool[i], 0, sizeof(s_inode_pool[i]));
+            return;
+        }
+    }
+}
+
+static int make_path(char *out, size_t out_cap, const FsInode *dir, const char *name)
+{
+    if (!out || out_cap == 0 || !dir || !name) {
+        return -1;
+    }
+
+    // 绝对路径：直接使用
+    if (name[0] == '/') {
+        size_t nlen = strlen(name);
+        if (nlen >= out_cap) {
+            return -1;
+        }
+        memcpy(out, name, nlen + 1);
+        return 0;
+    }
+
+    // 相对路径：dir.path + "/" + name
+    size_t dlen = strnlen(dir->path, sizeof(dir->path));
+    size_t nlen = strlen(name);
+
+    // 最坏情况：dir + "/" + name + "\0"
+    if (dlen + 1 + nlen + 1 > out_cap) {
+        return -1;
+    }
+
+    memcpy(out, dir->path, dlen);
+    if (dlen == 0 || out[dlen - 1] != '/') {
+        out[dlen++] = '/';
+    }
+    memcpy(out + dlen, name, nlen + 1);
+    return 0;
+}
 
 // ext4 相关全局：块设备 + mountpoint 名字
 static struct ext4_blockdev g_blockdev;
@@ -127,7 +244,12 @@ void efs_init_ramfs(void)
     // 3. 挂载为根文件系统
     rc = ext4_mount(g_dev_name, g_mount_point, false);
     if (rc != 0) {
-        k_puts("ext4 mount failed\r\n");
+        k_puts("ext4 mount failed rc=");
+        k_puthex((uintptr_t)rc);
+        k_puts("\r\n");
+
+        virtio_blk_dump_regs();
+        ext4_debug_dump_superblock();
     } else {
         k_puts("ext4 mount ok\r\n");
     }
@@ -146,62 +268,102 @@ FsInode *efs_root_inode(void)
 // 把 dir + name 拼成一个新的绝对路径
 FsInode *fs_inode_find(FsInode *dir, const char *name)
 {
-    static struct FsInode tmp;
-
     if (!dir || !name) return NULL;
 
-    // 简单处理：如果 name 以 '/' 开头，当作绝对路径
-    if (name[0] == '/') {
-        strncpy(tmp.path, name, sizeof(tmp.path) - 1);
-        tmp.path[sizeof(tmp.path) - 1] = '\0';
-    } else {
-        // dir.path + "/" + name
-        size_t len = strnlen(dir->path, sizeof(dir->path));
-        // 检查 path 长度是否溢出 (包括 '/' 和 '\0')
-        if (len + 1 + strlen(name) >= sizeof(tmp.path)) {
-            return NULL;
-        }
-        
-        memcpy(tmp.path, dir->path, len);
-        
-        // 如果 dir 不以 / 结尾，加 /
-        if (len > 0 && tmp.path[len - 1] != '/') {
-            tmp.path[len++] = '/';
-        } else if (len == 0) {
-             tmp.path[len++] = '/';
-        }
-        
-        strcpy(&tmp.path[len], name);
+    FsInode *inode = inode_alloc();
+    if (!inode) return NULL;
+
+    if (make_path(inode->path, sizeof(inode->path), dir, name) < 0) {
+        inode_free(inode);
+        return NULL;
     }
 
-    // 这里不真正访问 ext4，只是构造路径；
-    // 真正 open 时再由上层 fs.c 调用 ext4_fopen 进行验证。
-    return &tmp;
+    // 只把“能当普通文件打开”的路径当作文件存在
+    struct ext4_file file;
+    memset(&file, 0, sizeof(file));
+    int rc = ext4_fopen(&file, inode->path, "r");
+    if (rc != 0) {
+        inode_free(inode);
+        return NULL;
+    }
+    ext4_fclose(&file);
+    return inode;
+}
+
+FsInode *fs_dir_find(FsInode *dir, const char *name)
+{
+    if (!dir || !name) return NULL;
+
+    FsInode *inode = inode_alloc();
+    if (!inode) return NULL;
+
+    if (make_path(inode->path, sizeof(inode->path), dir, name) < 0) {
+        inode_free(inode);
+        return NULL;
+    }
+
+    ext4_dir d;
+    int rc = ext4_dir_open(&d, inode->path);
+    if (rc != 0) {
+        inode_free(inode);
+        return NULL;
+    }
+    ext4_dir_close(&d);
+    return inode;
 }
 
 FsInode *fs_inode_create(FsInode *dir, const char *name)
 {
-    (void)dir; (void)name;
-    return NULL;
+    if (!dir || !name) return NULL;
+
+    FsInode *inode = inode_alloc();
+    if (!inode) return NULL;
+
+    if (make_path(inode->path, sizeof(inode->path), dir, name) < 0) {
+        inode_free(inode);
+        return NULL;
+    }
+
+    struct ext4_file file;
+    memset(&file, 0, sizeof(file));
+    // "w" 会创建新文件，或清空已存在的文件
+    int rc = ext4_fopen(&file, inode->path, "w");
+    if (rc != 0) {
+        inode_free(inode);
+        return NULL;
+    }
+    ext4_fclose(&file);
+    return inode;
 }
 
 void fs_inode_clear(FsInode *inode)
 {
-    (void)inode;
+    if (!inode || inode == &s_root_inode) return;
+
+    struct ext4_file file;
+    memset(&file, 0, sizeof(file));
+    // truncate：用 "w" 打开并立即关闭
+    int rc = ext4_fopen(&file, inode->path, "w");
+    if (rc == 0) {
+        ext4_fclose(&file);
+    }
 }
 
 void fs_inode_release(FsInode *inode)
 {
-    (void)inode;
+    inode_free(inode);
 }
 
 size_t fs_inode_read_at(FsInode *inode, size_t offset, void *dst, size_t len)
 {
     if (!inode || !dst) return 0;
 
+    // 这里按“每次读取都重新 open → seek → read → close”的思路实现，
+    // 虽然简单但避免维护文件句柄状态：适合小文件或低频访问场景。
     struct ext4_file file;
     memset(&file, 0, sizeof(file));
 
+    // 1) 打开 inode 对应路径
     int rc = ext4_fopen(&file, inode->path, "r");
     if (rc != 0) {
         k_puts("ext4_fopen failed: "); k_puts(inode->path); k_puts("\r\n");
@@ -211,7 +373,7 @@ size_t fs_inode_read_at(FsInode *inode, size_t offset, void *dst, size_t len)
     uint64_t fsize = ext4_fsize(&file);
     // k_puts("file size: "); k_puthex(fsize); k_puts("\r\n");
 
-    // 移动到 offset
+    // 2) 移动到指定偏移；ext4_fseek 内部维护 file 的 offset
     rc = ext4_fseek(&file, (long)offset, SEEK_SET);
     if (rc != 0) {
         k_puts("ext4_fseek failed\r\n");
@@ -226,6 +388,7 @@ size_t fs_inode_read_at(FsInode *inode, size_t offset, void *dst, size_t len)
     // k_puts("ext4_fread call: dst="); k_puthex((uintptr_t)dst); 
     // k_puts(" len="); k_puthex(len); k_puts("\r\n");
 
+    // 3) 读取 len 字节（或遇 EOF 结束），实际读到的字节数返回在 rcnt
     rc = ext4_fread(&file, p, len, &rcnt);
     if (rc != 0) {
         k_puts("ext4_fread failed rc=");
@@ -241,6 +404,7 @@ size_t fs_inode_read_at(FsInode *inode, size_t offset, void *dst, size_t len)
 
     total = rcnt;
 
+    // 4) 关闭文件并返回读取到的字节数
     ext4_fclose(&file);
     return total;
 }
@@ -248,8 +412,31 @@ size_t fs_inode_read_at(FsInode *inode, size_t offset, void *dst, size_t len)
 size_t fs_inode_write_at(FsInode *inode, size_t offset,
                          const void *src, size_t len)
 {
-    (void)inode; (void)offset; (void)src; (void)len;
-    return 0;
+    if (!inode || !src) return 0;
+
+    struct ext4_file file;
+    memset(&file, 0, sizeof(file));
+
+    // 优先尝试 r+，失败再尝试 w+（可创建）
+    int rc = ext4_fopen(&file, inode->path, "r+");
+    if (rc != 0) {
+        rc = ext4_fopen(&file, inode->path, "w+");
+        if (rc != 0) {
+            return 0;
+        }
+    }
+
+    rc = ext4_fseek(&file, (long)offset, SEEK_SET);
+    if (rc != 0) {
+        ext4_fclose(&file);
+        return 0;
+    }
+
+    size_t wcnt = 0;
+    rc = ext4_fwrite(&file, src, len, &wcnt);
+    ext4_fclose(&file);
+    if (rc != 0) return 0;
+    return wcnt;
 }
 
 void efs_list_dir(const char *path)

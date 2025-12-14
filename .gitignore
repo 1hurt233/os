@@ -1,0 +1,26 @@
+# Build outputs
+/target/
+/user/target/
+/kernel-rv
+/kernel-la
+
+# Large test images (judge provides them)
+/sdcard-*.img
+/sdcard-*.img.gz
+/sdcard-*.img.xz
+
+# Local firmware / binaries
+/opensbi.bin
+*.o
+*.elf
+*.bin
+
+# Local logs / artifacts
+/os_serial_out*.txt
+/os_flash_out*.txt
+/sdcard_write.txt
+/sdcard_flash.txt
+*.log
+
+# Archives
+*.tar.gz

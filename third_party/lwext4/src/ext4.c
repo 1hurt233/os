@@ -1542,7 +1542,7 @@ Finish:
 int ext4_fopen(ext4_file *file, const char *path, const char *flags)
 {
     extern void k_puts(const char *);
-    k_puts("DEBUG: ext4_fopen enter\r\n");
+    // k_puts("DEBUG: ext4_fopen enter\r\n");
 	struct ext4_mountpoint *mp = ext4_get_mount(path);
 	int r;
 
@@ -1675,7 +1675,7 @@ int ext4_fread(ext4_file *file, void *buf, size_t size, size_t *rcnt)
 {
     extern void k_puts(const char *);
     extern void k_puthex(unsigned long);
-    k_puts("DEBUG: ext4_fread enter\r\n");
+    // k_puts("DEBUG: ext4_fread enter\r\n");
     if (!file) { k_puts("fread: file 0\r\n"); return 22; }
     if (!buf) { k_puts("fread: buf 0\r\n"); return 22; }
     if (!file->mp) { k_puts("fread: mp 0\r\n"); return 22; }
@@ -1815,15 +1815,16 @@ int ext4_fread(ext4_file *file, void *buf, size_t size, size_t *rcnt)
 	}
 
 	if (size) {
-        k_puts("DEBUG: tail read, size="); k_puthex(size); k_puts("\r\n");
+        
 		uint64_t off;
 		r = ext4_fs_get_inode_dblk_idx(&ref, iblock_idx, &fblock, true);
 		if (r != EOK) {
+			k_puts("DEBUG: tail read, size="); k_puthex(size); k_puts("\r\n");
             k_puts("DEBUG: tail get_inode_dblk_idx failed r="); k_puthex(r); k_puts("\r\n");
 			goto Finish;
         }
 
-        k_puts("DEBUG: fblock="); k_puthex(fblock); k_puts("\r\n");
+        // k_puts("DEBUG: fblock="); k_puthex(fblock); k_puts("\r\n");
 
 		off = fblock * block_size;
 		r = ext4_block_readbytes(file->mp->fs.bdev, off, u8_buf, size);

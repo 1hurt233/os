@@ -16,4 +16,6 @@ int virtio_blk_read(uint64_t sector, void *buf, uint32_t count);
 // 写 count 个扇区
 int virtio_blk_write(uint64_t sector, const void *buf, uint32_t count);
 
+// 打印 virtio-mmio 寄存器/队列状态（用于排查评测环境挂载失败）
+void virtio_blk_dump_regs(void);
 

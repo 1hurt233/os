@@ -9,6 +9,28 @@ struct Task;
 
 typedef struct File File;
 
+typedef struct {
+    uint64_t st_dev;
+    uint64_t st_ino;
+    uint32_t st_mode;
+    uint32_t st_nlink;
+    uint32_t st_uid;
+    uint32_t st_gid;
+    uint64_t st_rdev;
+    unsigned long __pad;
+    long     st_size;
+    uint32_t st_blksize;
+    int      __pad2;
+    uint64_t st_blocks;
+    long     st_atime_sec;
+    long     st_atime_nsec;
+    long     st_mtime_sec;
+    long     st_mtime_nsec;
+    long     st_ctime_sec;
+    long     st_ctime_nsec;
+    unsigned __unused[2];
+} KStat;
+
 // 文件的“多态接口”——像 Rust 里的 trait：任何实现了 read/write 的对象
 // 都可以挂在 File 上，通过同一套 sys_read/sys_write 访问。
 typedef long (*file_read_fn)(File *f, PageTable *upt,
@@ -22,7 +44,9 @@ typedef enum {
     FD_STDIN,
     FD_STDOUT,
     FD_STDERR,
-    FD_INODE,      // 普通文件（后续 easy-fs 会用到）
+    FD_INODE,      // 普通文件
+    FD_DIR,        // 目录（用于 openat(dirfd, ...)）
+    FD_PIPE,       // 管道
 } FileType;
 
 // File 结构：内核统一的“文件”抽象
@@ -46,12 +70,14 @@ enum {
     O_RDONLY = 0,
     O_WRONLY = 1 << 0,
     O_RDWR   = 1 << 1,
-    O_CREATE = 1 << 9,
-    O_TRUNC  = 1 << 10,
+    O_CREATE = 0x40,     // Linux O_CREAT
+    O_TRUNC  = 0x200,    // Linux O_TRUNC
+    O_DIRECTORY = 0x10000, // Linux O_DIRECTORY
 };
 
 // 在内核中打开一个文件名对应的文件（目前用内存文件系统实现）
 File *fs_open_file(const char *name, int flags);
+File *fs_open_dir(const char *name);
 
 // 关闭一个 File（只真正释放 FD_INODE 对应的资源）
 void fs_file_close(File *f);
@@ -72,3 +98,6 @@ long sys_close_fd(int fd);
 // 我们按 fs_info4.txt 建议，参数是 OSInode*，但这需要 OSInode 对外可见。
 // 为了不破坏封装，我们可以改成 osinode_read_all(File *f, ...)
 size_t file_read_all(File *f, uint8_t *buf, size_t buf_cap);
+size_t fs_read_at(File *f, size_t offset, void *dst, size_t len);
+int    fs_fstat(File *f, KStat *st);
+int    pipe_create(File **out_rd, File **out_wr);

@@ -222,6 +222,22 @@ void pt_map(PageTable *pt, uintptr_t va, uintptr_t pa, uint64_t flags)
     *entry = pte_make(ppn, flags | PTE_V);
 }
 
+void pt_unmap(PageTable *pt, uintptr_t va)
+{
+    pte_t *entry = walk(pt, va);
+    if (!entry || !pte_valid(*entry)) {
+        return;
+    }
+    uint64_t flags = pte_flags(*entry);
+    uintptr_t pa = pte_pa(*entry);
+    if ((flags & (PTE_R | PTE_W | PTE_X)) && (flags & PTE_U)) {
+        if (pa >= frame_alloc_base && pa < frame_alloc_end) {
+            free_frame(pa);
+        }
+    }
+    *entry = 0;
+}
+
 /* ------------  内核页表构建 & 启用分页 ------------ */
 //给内核创建一个 Sv39 根页表，并把一段物理内存做“VA = PA”的恒等映射
 extern char strampoline[];
@@ -373,26 +389,23 @@ void user_pagetable_clone(PageTable *new_pt, TrapContext **new_trap_cx, uint64_t
     uintptr_t tramp_pa = (uintptr_t)strampoline & ~(PAGE_SIZE - 1);
     pt_map(new_pt, TRAMPOLINE, tramp_pa, PTE_R | PTE_X | PTE_V);
 
-    // 复制用户代码区
-    for (uintptr_t va = USER_CODE_START; va < USER_CODE_START + APP_SIZE_LIMIT; va += PAGE_SIZE) {
-        pte_t *pte = walk_create(old_pt, va);
-        if (pte && (*pte & PTE_V)) {
-             uintptr_t new_pa = alloc_frame();
-             uintptr_t old_pa = pte_pa(*pte);
-             k_memcpy((void *)new_pa, (void *)old_pa, PAGE_SIZE);
-             pt_map(new_pt, va, new_pa, pte_flags(*pte));
-        }
-    }
+    // 复制用户态可访问的页：包含低地址装载的 PIE/ELF 段和用户栈
+    for (uintptr_t va = 0; va < USER_STACK_TOP; va += PAGE_SIZE) {
+        pte_t *pte = walk(old_pt, va);
+        if (!pte || !pte_valid(*pte)) continue;
 
-    // 复制用户栈
-    for (uintptr_t va = USER_STACK_TOP - USER_STACK_SIZE; va < USER_STACK_TOP; va += PAGE_SIZE) {
-        pte_t *pte = walk_create(old_pt, va);
-        if (pte && (*pte & PTE_V)) {
-             uintptr_t new_pa = alloc_frame();
-             uintptr_t old_pa = pte_pa(*pte);
-             k_memcpy((void *)new_pa, (void *)old_pa, PAGE_SIZE);
-             pt_map(new_pt, va, new_pa, pte_flags(*pte));
+        uint64_t flags = pte_flags(*pte);
+        if (!(flags & PTE_U)) continue;                  // 只复制用户态页
+        if (!(flags & (PTE_R | PTE_W | PTE_X))) continue; // 仅复制叶子映射
+
+        uintptr_t new_pa = alloc_frame();
+        if (!new_pa) {
+            k_puts("[mmu] alloc_frame failed in user_pagetable_clone\n");
+            while (1) {}
         }
+        uintptr_t old_pa = pte_pa(*pte);
+        k_memcpy((void *)new_pa, (void *)old_pa, PAGE_SIZE);
+        pt_map(new_pt, va, new_pa, flags);
     }
 
     // TrapContext 一页

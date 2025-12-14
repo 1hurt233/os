@@ -11,8 +11,11 @@
 #define O_RDONLY  0
 #define O_WRONLY  (1 << 0)
 #define O_RDWR    (1 << 1)
-#define O_CREATE  (1 << 9)
-#define O_TRUNC   (1 << 10)
+#define O_CREATE  0x40       /* Linux O_CREAT */
+#define O_TRUNC   0x200      /* Linux O_TRUNC */
+#define O_DIRECTORY 0x10000  /* Linux O_DIRECTORY */
+
+#define AT_FDCWD (-100)
 
 /* 写文件/终端：fd=1 表示 stdout */
 long write(long fd, const void *buf, size_t len);
