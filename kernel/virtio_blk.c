@@ -288,62 +288,64 @@ void virtio_blk_init(void)
 
 static int virtio_blk_rw(uint64_t sector, void *buf, uint32_t count, int write)
 {
-    int idx[3];
-    if (alloc3(idx) < 0) {
-        return -1;
-    }
-    int head = idx[0];
-
-    // 先记录 used.idx，避免设备“秒回”导致我们错过变化
-    volatile uint16_t *p_used_idx = &g_disk.vq.used.idx;
-    uint16_t last_idx = *p_used_idx;
-
-    struct virtio_blk_req *req = &g_disk.req[head];
-    req->type = write ? 1 : 0;
-    req->reserved = 0;
-    req->sector = sector;
-
-    // desc[0] - Header
-    g_disk.vq.desc[idx[0]].addr  = (uint64_t)(uintptr_t)req;
-    g_disk.vq.desc[idx[0]].len   = sizeof(*req);
-    g_disk.vq.desc[idx[0]].flags = VRING_DESC_F_NEXT;
-    g_disk.vq.desc[idx[0]].next  = idx[1];
-
-    // desc[1] - Buffer
-    g_disk.vq.desc[idx[1]].addr  = (uint64_t)(uintptr_t)buf;
-    g_disk.vq.desc[idx[1]].len   = count * 512;
-    g_disk.vq.desc[idx[1]].flags = VRING_DESC_F_NEXT;
-    if (!write) {
-        g_disk.vq.desc[idx[1]].flags |= VRING_DESC_F_WRITE;
-    }
-    g_disk.vq.desc[idx[1]].next  = idx[2];
-
-    // desc[2] - Status
-    g_disk.status[head] = 0xff;
-    g_disk.vq.desc[idx[2]].addr  = (uint64_t)(uintptr_t)&g_disk.status[head];
-    g_disk.vq.desc[idx[2]].len   = 1;
-    g_disk.vq.desc[idx[2]].flags = VRING_DESC_F_WRITE;
-    g_disk.vq.desc[idx[2]].next  = 0;
-
-    __sync_synchronize();
-
-    uint16_t aidx = g_disk.vq.avail.idx;
-    g_disk.vq.avail.ring[aidx % QUEUE_SIZE] = head;
-    
-    __sync_synchronize();
-    g_disk.vq.avail.idx = aidx + 1;
-
-    __sync_synchronize();
-    mmio_write32(VIRTIO_MMIO_QUEUE_NOTIFY, 0);
-    
     /*
      * Remote judge machines can have very slow host IO (cold cache / shared FS),
      * so a short timeout will cause false negatives during ext4 mount.
      */
     const uint64_t timeout_ticks = 100000000ULL; // ~10s if timebase is 10MHz
 
-    for (int attempt = 0; attempt < 2; attempt++) {
-        const uint64_t start_ticks = r_time();
+    for (int reset_attempt = 0; reset_attempt < 3; reset_attempt++) {
+        int idx[3];
+        if (alloc3(idx) < 0) {
+            return -1;
+        }
+        int head = idx[0];
+
+        // 先记录 used.idx，避免设备“秒回”导致我们错过变化
+        volatile uint16_t *p_used_idx = &g_disk.vq.used.idx;
+        uint16_t last_idx = *p_used_idx;
+
+        struct virtio_blk_req *req = &g_disk.req[head];
+        req->type = write ? 1 : 0;
+        req->reserved = 0;
+        req->sector = sector;
+
+        // desc[0] - Header
+        g_disk.vq.desc[idx[0]].addr  = (uint64_t)(uintptr_t)req;
+        g_disk.vq.desc[idx[0]].len   = sizeof(*req);
+        g_disk.vq.desc[idx[0]].flags = VRING_DESC_F_NEXT;
+        g_disk.vq.desc[idx[0]].next  = idx[1];
+
+        // desc[1] - Buffer
+        g_disk.vq.desc[idx[1]].addr  = (uint64_t)(uintptr_t)buf;
+        g_disk.vq.desc[idx[1]].len   = count * 512;
+        g_disk.vq.desc[idx[1]].flags = VRING_DESC_F_NEXT;
+        if (!write) {
+            g_disk.vq.desc[idx[1]].flags |= VRING_DESC_F_WRITE;
+        }
+        g_disk.vq.desc[idx[1]].next  = idx[2];
+
+        // desc[2] - Status
+        g_disk.status[head] = 0xff;
+        g_disk.vq.desc[idx[2]].addr  = (uint64_t)(uintptr_t)&g_disk.status[head];
+        g_disk.vq.desc[idx[2]].len   = 1;
+        g_disk.vq.desc[idx[2]].flags = VRING_DESC_F_WRITE;
+        g_disk.vq.desc[idx[2]].next  = 0;
+
+        __sync_synchronize();
+
+        uint16_t aidx = g_disk.vq.avail.idx;
+        g_disk.vq.avail.ring[aidx % QUEUE_SIZE] = head;
+
+        __sync_synchronize();
+        g_disk.vq.avail.idx = aidx + 1;
+
+        __sync_synchronize();
+        mmio_write32(VIRTIO_MMIO_QUEUE_NOTIFY, 0);
+
+        int kicked = 0;
+        uint64_t attempt_start_ticks = r_time();
+        uint64_t window_start_ticks = attempt_start_ticks;
 
         for (uint64_t loops = 0;; loops++) {
             __sync_synchronize();
@@ -358,36 +360,55 @@ static int virtio_blk_rw(uint64_t sector, void *buf, uint32_t count, int write)
             // avoid rdtime overhead on every iteration
             if ((loops & 0x3fffULL) == 0) {
                 uint64_t now_ticks = r_time();
-                if (now_ticks - start_ticks > timeout_ticks) {
-                    // Try to kick the device once (and clear pending ISR) before failing.
-                    uint32_t isr = mmio_read32(VIRTIO_MMIO_INTERRUPT_STATUS);
-                    if (isr) {
-                        mmio_write32(VIRTIO_MMIO_INTERRUPT_ACK, isr);
+                if (now_ticks - window_start_ticks > timeout_ticks) {
+                    if (!kicked) {
+                        // Try to kick the device once (and clear pending ISR) before reset.
+                        uint32_t isr = mmio_read32(VIRTIO_MMIO_INTERRUPT_STATUS);
+                        if (isr) {
+                            mmio_write32(VIRTIO_MMIO_INTERRUPT_ACK, isr);
+                        }
+                        mmio_write32(VIRTIO_MMIO_QUEUE_NOTIFY, 0);
+                        kicked = 1;
+                        window_start_ticks = now_ticks; // give it another full timeout window after kick
+                        continue;
                     }
-                    mmio_write32(VIRTIO_MMIO_QUEUE_NOTIFY, 0);
                     break;
                 }
             }
         }
+
+        uint64_t end_ticks = r_time();
+        uint64_t waited_total = end_ticks - attempt_start_ticks;
+        uint64_t waited_window = end_ticks - window_start_ticks;
+        k_puts("virtio_blk: timeout\r\n");
+        k_puts("  attempt="); k_puthex((uintptr_t)reset_attempt);
+        k_puts(" op="); k_puts(write ? "write" : "read");
+        k_puts(" sector="); k_puthex((uintptr_t)sector);
+        k_puts(" count="); k_puthex((uintptr_t)count);
+        k_puts(" waited_ticks="); k_puthex((uintptr_t)waited_total);
+        k_puts(" waited_window_ticks="); k_puthex((uintptr_t)waited_window);
+        k_puts(" timeout_ticks="); k_puthex((uintptr_t)timeout_ticks);
+        k_puts("\r\n");
+        k_puts("  used.idx="); k_puthex(*p_used_idx);
+        k_puts(" last="); k_puthex(last_idx);
+        k_puts(" avail.idx="); k_puthex(g_disk.vq.avail.idx);
+        k_puts(" req.status="); k_puthex(g_disk.status[head]);
+        k_puts("\r\n");
+
+        virtio_blk_dump_regs();
+
+        free_desc(idx[0]);
+        free_desc(idx[1]);
+        free_desc(idx[2]);
+
+        // Full device reset + re-init once, then retry.
+        if (reset_attempt + 1 < 3) {
+            mmio_write32(VIRTIO_MMIO_STATUS, 0);
+            __sync_synchronize();
+            virtio_blk_init();
+        }
     }
 
-    k_puts("virtio_blk: timeout\r\n");
-    k_puts("  op="); k_puts(write ? "write" : "read");
-    k_puts(" sector="); k_puthex((uintptr_t)sector);
-    k_puts(" count="); k_puthex((uintptr_t)count);
-    k_puts("\r\n");
-    k_puts("  used.idx="); k_puthex(*p_used_idx);
-    k_puts(" last="); k_puthex(last_idx);
-    k_puts(" avail.idx="); k_puthex(g_disk.vq.avail.idx);
-    k_puts(" req.status="); k_puthex(g_disk.status[head]);
-    k_puts("\r\n");
-
-    virtio_blk_dump_regs();
-
-    // 超时也要释放描述符，避免后续 IO 全部失败
-    free_desc(idx[0]);
-    free_desc(idx[1]);
-    free_desc(idx[2]);
     return -1;
 }
 
