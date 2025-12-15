@@ -336,44 +336,59 @@ static int virtio_blk_rw(uint64_t sector, void *buf, uint32_t count, int write)
     __sync_synchronize();
     mmio_write32(VIRTIO_MMIO_QUEUE_NOTIFY, 0);
     
-    const uint64_t timeout_ticks = 10000000ULL; // ~1s if timebase is 10MHz
-    const uint64_t start_ticks = r_time();
+    /*
+     * Remote judge machines can have very slow host IO (cold cache / shared FS),
+     * so a short timeout will cause false negatives during ext4 mount.
+     */
+    const uint64_t timeout_ticks = 100000000ULL; // ~10s if timebase is 10MHz
 
-    for (uint64_t loops = 0;; loops++) {
-        __sync_synchronize();
-        if (*p_used_idx != last_idx) {
-            int ok = (g_disk.status[head] == 0);
-            free_desc(idx[0]);
-            free_desc(idx[1]);
-            free_desc(idx[2]);
-            return ok ? 0 : -1;
-        }
+    for (int attempt = 0; attempt < 2; attempt++) {
+        const uint64_t start_ticks = r_time();
 
-        // avoid rdtime overhead on every iteration
-        if ((loops & 0x3fffULL) == 0) {
-            uint64_t now_ticks = r_time();
-            if (now_ticks - start_ticks > timeout_ticks) {
-                k_puts("virtio_blk: timeout\r\n");
-                k_puts("  used.idx=");
-                k_puthex(*p_used_idx);
-                k_puts(" last=");
-                k_puthex(last_idx);
-                k_puts(" avail.idx=");
-                k_puthex(g_disk.vq.avail.idx);
-                k_puts(" req.status=");
-                k_puthex(g_disk.status[head]);
-                k_puts("\r\n");
-
-                virtio_blk_dump_regs();
-
-                // 超时也要释放描述符，避免后续 IO 全部失败
+        for (uint64_t loops = 0;; loops++) {
+            __sync_synchronize();
+            if (*p_used_idx != last_idx) {
+                int ok = (g_disk.status[head] == 0);
                 free_desc(idx[0]);
                 free_desc(idx[1]);
                 free_desc(idx[2]);
-                return -1;
+                return ok ? 0 : -1;
+            }
+
+            // avoid rdtime overhead on every iteration
+            if ((loops & 0x3fffULL) == 0) {
+                uint64_t now_ticks = r_time();
+                if (now_ticks - start_ticks > timeout_ticks) {
+                    // Try to kick the device once (and clear pending ISR) before failing.
+                    uint32_t isr = mmio_read32(VIRTIO_MMIO_INTERRUPT_STATUS);
+                    if (isr) {
+                        mmio_write32(VIRTIO_MMIO_INTERRUPT_ACK, isr);
+                    }
+                    mmio_write32(VIRTIO_MMIO_QUEUE_NOTIFY, 0);
+                    break;
+                }
             }
         }
     }
+
+    k_puts("virtio_blk: timeout\r\n");
+    k_puts("  op="); k_puts(write ? "write" : "read");
+    k_puts(" sector="); k_puthex((uintptr_t)sector);
+    k_puts(" count="); k_puthex((uintptr_t)count);
+    k_puts("\r\n");
+    k_puts("  used.idx="); k_puthex(*p_used_idx);
+    k_puts(" last="); k_puthex(last_idx);
+    k_puts(" avail.idx="); k_puthex(g_disk.vq.avail.idx);
+    k_puts(" req.status="); k_puthex(g_disk.status[head]);
+    k_puts("\r\n");
+
+    virtio_blk_dump_regs();
+
+    // 超时也要释放描述符，避免后续 IO 全部失败
+    free_desc(idx[0]);
+    free_desc(idx[1]);
+    free_desc(idx[2]);
+    return -1;
 }
 
 int virtio_blk_read(uint64_t sector, void *buf, uint32_t count)
