@@ -8,6 +8,9 @@
 /sdcard-*.img
 /sdcard-*.img.gz
 /sdcard-*.img.xz
+/img/sdcard-*.img
+/img/sdcard-*.img.gz
+/img/sdcard-*.img.xz
 
 # Local firmware / binaries
 /opensbi.bin
