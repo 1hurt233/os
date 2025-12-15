@@ -2,10 +2,23 @@
 
 int main(void)
 {
-    // 直接切换到 app_run_basic_musl，跑完后系统会因没有其他任务而关机
-    if (exec("app_run_basic_musl") < 0) {
-        puts("exec app_run_basic_musl failed\n");
-        exit(-1);
+    const char *suites[] = {
+        "app_run_basic_musl",
+        "app_run_basic_glibc",
+        NULL,
+    };
+
+    for (int i = 0; suites[i]; i++) {
+        int pid = fork();
+        if (pid == 0) {
+            if (exec(suites[i]) < 0) {
+                puts("exec failed, exit\n");
+                exit(-1);
+            }
+            exit(0);
+        }
+        int code = 0;
+        waitpid(pid, &code);
     }
-    return 0; // 不会执行到这里
+    return 0;
 }

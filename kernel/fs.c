@@ -667,7 +667,7 @@ long sys_close_fd(int fd)
 void test_read_one_script(void)
 {
     // 这里路径按测例盘的实际结构调整
-    const char *path = "/musl/basic_testcode.sh";
+    const char *path = "/glibc/basic_testcode.sh";
 
     File *f = fs_open_file(path, O_RDONLY);
     if (!f) {

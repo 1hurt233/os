@@ -464,5 +464,5 @@ void efs_list_dir(const char *path)
 void efs_list_root(void)
 {
     efs_list_dir("/");
-    efs_list_dir("/musl/basic");
+    efs_list_dir("/glibc/basic");
 }

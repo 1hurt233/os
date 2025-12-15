@@ -4,7 +4,7 @@
     .section .data
     .global _num_app
 _num_app:
-    .quad 11
+    .quad 12
     .quad app_0_start
     .quad app_1_start
     .quad app_2_start
@@ -16,7 +16,8 @@ _num_app:
     .quad app_8_start
     .quad app_9_start
     .quad app_10_start
-    .quad app_10_end
+    .quad app_11_start
+    .quad app_11_end
 
     .global _app_names
 _app_names:
@@ -31,6 +32,7 @@ _app_names:
     .string "app1"
     .string "app_test_open"
     .string "app2"
+    .string "app_run_basic_glibc"
 
     .section .data
     .global app_0_start
@@ -108,3 +110,10 @@ app_9_end:
 app_10_start:
     .incbin "user/target/app2.elf"
 app_10_end:
+
+    .section .data
+    .global app_11_start
+    .global app_11_end
+app_11_start:
+    .incbin "user/target/app_run_basic_glibc.elf"
+app_11_end:
