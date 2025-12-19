@@ -30,6 +30,15 @@ int close(int fd)
     return 0;
 }
 
+int mkdir(const char *path, int mode)
+{
+    long ret = sys_mkdir(path, mode);
+    if (ret < 0) {
+        return -1;
+    }
+    return 0;
+}
+
 __attribute__((noreturn))
 void exit(int code)
 {

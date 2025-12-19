@@ -148,22 +148,65 @@ static char g_mount_point[] = "/";
 // 0x555c2000 = 1432166400 (1.33GB).
 #define PH_BLOCK_COUNT (8 * 1024 * 1024)
 
-// === Simple Heap for lwext4 ===
-#define HEAP_SIZE (2 * 1024 * 1024)
+// === Heap for lwext4 ===
+// lwext4 会频繁 ext4_malloc/ext4_free，如果 free 是 no-op 会很快 OOM。
+#define HEAP_SIZE (8 * 1024 * 1024)
 static uint8_t g_heap[HEAP_SIZE];
-static size_t g_heap_pos = 0;
+
+typedef struct HeapBlk {
+    size_t size;            // includes header
+    struct HeapBlk *next;
+    int free;
+    int _pad;
+} HeapBlk;
+
+static HeapBlk *g_heap_head;
+
+static void heap_init(void)
+{
+    if (g_heap_head) return;
+    g_heap_head = (HeapBlk *)g_heap;
+    g_heap_head->size = HEAP_SIZE;
+    g_heap_head->next = NULL;
+    g_heap_head->free = 1;
+    g_heap_head->_pad = 0;
+}
+
+static size_t align8(size_t x)
+{
+    return (x + 7) & ~(size_t)7;
+}
 
 void *ext4_user_malloc(size_t size)
 {
-    // simple bump allocator, aligned to 8 bytes
-    size = (size + 7) & ~7;
-    if (g_heap_pos + size > HEAP_SIZE) {
-        k_puts("ext4_malloc: OOM\r\n");
-        return NULL;
+    heap_init();
+
+    if (size == 0) return NULL;
+    size = align8(size);
+    size_t need = align8(sizeof(HeapBlk)) + size;
+
+    for (HeapBlk *b = g_heap_head; b; b = b->next) {
+        if (!b->free || b->size < need) continue;
+
+        // Split if large enough
+        size_t remain = b->size - need;
+        if (remain >= align8(sizeof(HeapBlk)) + 8) {
+            HeapBlk *nb = (HeapBlk *)((uint8_t *)b + need);
+            nb->size = remain;
+            nb->next = b->next;
+            nb->free = 1;
+            nb->_pad = 0;
+
+            b->size = need;
+            b->next = nb;
+        }
+
+        b->free = 0;
+        return (uint8_t *)b + align8(sizeof(HeapBlk));
     }
-    void *ptr = &g_heap[g_heap_pos];
-    g_heap_pos += size;
-    return ptr;
+
+    k_puts("ext4_malloc: OOM\r\n");
+    return NULL;
 }
 
 void *ext4_user_calloc(size_t n, size_t size)
@@ -176,7 +219,26 @@ void *ext4_user_calloc(size_t n, size_t size)
 
 void ext4_user_free(void *addr)
 {
-    (void)addr;
+    if (!addr) return;
+    heap_init();
+
+    HeapBlk *b = (HeapBlk *)((uint8_t *)addr - align8(sizeof(HeapBlk)));
+    b->free = 1;
+
+    // Coalesce forward
+    if (b->next && b->next->free) {
+        b->size += b->next->size;
+        b->next = b->next->next;
+    }
+
+    // Coalesce backward
+    for (HeapBlk *p = g_heap_head; p && p->next; p = p->next) {
+        if (p->next == b && p->free) {
+            p->size += b->size;
+            p->next = b->next;
+            break;
+        }
+    }
 }
 // ==============================
 
@@ -252,6 +314,14 @@ void efs_init_ramfs(void)
         ext4_debug_dump_superblock();
     } else {
         k_puts("ext4 mount ok\r\n");
+
+        // LTP/libc frequently assumes /tmp exists (e.g. mkdtemp("/tmp/LTP_...")).
+        // Ensure it exists on boot so tests don't TBROK with ENOENT.
+        int rc2 = ext4_dir_mk("/tmp");
+        if (rc2 == 0 || rc2 == EEXIST) {
+            (void)ext4_mode_set("/tmp", 01777);
+            (void)ext4_owner_set("/tmp", 0, 0);
+        }
     }
 
     // 4. 初始化根 FsInode（根目录）

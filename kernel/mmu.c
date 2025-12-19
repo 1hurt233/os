@@ -3,6 +3,7 @@
 #include "csr.h"
 #include "sbi.h"
 #include "app.h" 
+#include "kerrno.h"
 
 // 来自链接脚本，标记内核镜像末尾地址
 extern char _ekernel[];
@@ -20,6 +21,26 @@ static uintptr_t frame_alloc_base = 0;
 
 static uintptr_t frame_free_list[MAX_FREE_FRAMES];
 static size_t    frame_free_cnt = 0;
+static uint16_t  frame_refcnt[MAX_FREE_FRAMES];
+
+static void frame_allocator_init(void);
+
+static inline int frame_index(uintptr_t pa)
+{
+    if (pa < frame_alloc_base || pa >= frame_alloc_end) return -1;
+    return (int)((pa - frame_alloc_base) / PAGE_SIZE);
+}
+
+static void frame_inc_ref(uintptr_t pa)
+{
+    frame_allocator_init();
+    pa &= ~(PAGE_SIZE - 1);
+    int idx = frame_index(pa);
+    if (idx < 0) return;
+    if (frame_refcnt[idx] != 0xffff) {
+        frame_refcnt[idx]++;
+    }
+}
 
 static void frame_allocator_init(void)
 {
@@ -58,6 +79,8 @@ uintptr_t alloc_frame(void) // 分配一页内存
         uintptr_t pa = frame_free_list[--frame_free_cnt];
         // 为了安全，这里也顺手清零
         k_memset((void *)pa, 0, PAGE_SIZE);
+        int idx = frame_index(pa);
+        if (idx >= 0) frame_refcnt[idx] = 1;
         return pa;
     }
 
@@ -73,6 +96,9 @@ uintptr_t alloc_frame(void) // 分配一页内存
 
     // 关键：清零分配的物理页，防止脏数据导致诡异 bug
     k_memset((void *)pa, 0, PAGE_SIZE);
+
+    int idx = frame_index(pa);
+    if (idx >= 0) frame_refcnt[idx] = 1;
 
     return pa;
 }
@@ -90,6 +116,19 @@ void free_frame(uintptr_t pa)
 
     // 对齐到页
     pa &= ~(PAGE_SIZE - 1);
+
+    int idx = frame_index(pa);
+    if (idx >= 0) {
+        if (frame_refcnt[idx] > 1) {
+            frame_refcnt[idx]--;
+            return;
+        }
+        if (frame_refcnt[idx] == 1) {
+            frame_refcnt[idx] = 0;
+        } else {
+            return; // double free or unmanaged
+        }
+    }
 
     if (frame_free_cnt < MAX_FREE_FRAMES) {
         frame_free_list[frame_free_cnt++] = pa;
@@ -116,7 +155,7 @@ pte表项： [63 .......... 10][9..8][7........0]
 */
 
 static inline uint64_t pte_flags(pte_t pte) {
-    return pte & 0xFFULL;
+    return pte & 0x3FFULL;
 } //取出低 8 位的 flag（V R W X U G A D）判断页是否可读/可写/可执行
 
 static inline uint64_t pte_ppn(pte_t pte) {
@@ -128,7 +167,7 @@ static inline uintptr_t pte_pa(pte_t pte) {
 } //把 PPN 变回物理地址（左移 12 位）pte_pa(pte) → 指向实际物理页的首地址
 
 static inline pte_t pte_make(uint64_t ppn, uint64_t flags) {
-    return (ppn << 10) | (flags & 0xFFULL);
+    return (ppn << 10) | (flags & 0x3FFULL);
 } //组合 PPN 和 flag 生成一个新的 PTE建立新映射时用：pte_make(pa>>12, PTE_R | PTE_W | PTE_X | PTE_V)
 
 static inline int pte_valid(pte_t pte) {
@@ -376,6 +415,40 @@ void user_pagetable_build(int app_id, PageTable *pt,
     *satp = make_satp(pt);
 }
 
+static void clone_user_pages_rec(PageTable *new_pt, uintptr_t table_pa, int level, uintptr_t va_base)
+{
+    pte_t *table = (pte_t *)table_pa;
+    for (int i = 0; i < PT_ENTRIES; i++) {
+        pte_t pte = table[i];
+        if (!pte_valid(pte)) continue;
+
+        uintptr_t va = va_base | ((uintptr_t)i << (12 + level * 9));
+        uint64_t flags = pte_flags(pte);
+
+        if (flags & (PTE_R | PTE_W | PTE_X)) {
+            if (!(flags & PTE_U)) continue;
+            if (va == TRAP_CONTEXT) continue;
+
+            uintptr_t old_pa = pte_pa(pte);
+            if (flags & PTE_SW_SHARE) {
+                frame_inc_ref(old_pa);
+                pt_map(new_pt, va, old_pa, flags);
+            } else {
+                uintptr_t new_pa = alloc_frame();
+                if (!new_pa) {
+                    k_puts("[mmu] alloc_frame failed in user_pagetable_clone\n");
+                    while (1) {}
+                }
+                k_memcpy((void *)new_pa, (void *)old_pa, PAGE_SIZE);
+                pt_map(new_pt, va, new_pa, flags);
+            }
+        } else {
+            if (level == 0) continue;
+            clone_user_pages_rec(new_pt, pte_pa(pte), level - 1, va);
+        }
+    }
+}
+
 void user_pagetable_clone(PageTable *new_pt, TrapContext **new_trap_cx, uint64_t *new_satp,
                           PageTable *old_pt, TrapContext *old_trap_cx)
 {
@@ -389,23 +462,10 @@ void user_pagetable_clone(PageTable *new_pt, TrapContext **new_trap_cx, uint64_t
     uintptr_t tramp_pa = (uintptr_t)strampoline & ~(PAGE_SIZE - 1);
     pt_map(new_pt, TRAMPOLINE, tramp_pa, PTE_R | PTE_X | PTE_V);
 
-    // 复制用户态可访问的页：包含低地址装载的 PIE/ELF 段和用户栈
-    for (uintptr_t va = 0; va < USER_STACK_TOP; va += PAGE_SIZE) {
-        pte_t *pte = walk(old_pt, va);
-        if (!pte || !pte_valid(*pte)) continue;
-
-        uint64_t flags = pte_flags(*pte);
-        if (!(flags & PTE_U)) continue;                  // 只复制用户态页
-        if (!(flags & (PTE_R | PTE_W | PTE_X))) continue; // 仅复制叶子映射
-
-        uintptr_t new_pa = alloc_frame();
-        if (!new_pa) {
-            k_puts("[mmu] alloc_frame failed in user_pagetable_clone\n");
-            while (1) {}
-        }
-        uintptr_t old_pa = pte_pa(*pte);
-        k_memcpy((void *)new_pa, (void *)old_pa, PAGE_SIZE);
-        pt_map(new_pt, va, new_pa, flags);
+    // 复制用户态可访问的页（包含动态链接器等高地址映射）：
+    // 递归遍历旧页表，只复制带 U 位的叶子页；跳过 TRAP_CONTEXT（会单独分配）。
+    if (old_pt && old_pt->root_ppn) {
+        clone_user_pages_rec(new_pt, old_pt->root_ppn << 12, 2, 0);
     }
 
     // TrapContext 一页
@@ -478,6 +538,10 @@ uintptr_t user_va_to_kva(PageTable *pt, uintptr_t va)
     if (!pte || !(*pte & PTE_V)) {
         return 0;
     }
+    uint64_t flags = pte_flags(*pte);
+    if (!(flags & PTE_U)) {
+        return 0;
+    }
     uintptr_t pa = (pte_ppn(*pte) << 12) | (va & 0xFFF);
     // 内核页表是恒等映射，所以可以直接把 pa 当作 kernel VA 用
     return pa;
@@ -491,8 +555,11 @@ int copy_to_user(PageTable *pt, uintptr_t u_dst, const void *k_src, size_t len)
 
     while (copied < len) {
         uintptr_t va = u_dst + copied;
-        uintptr_t kva = user_va_to_kva(pt, va);
-        if (kva == 0) return -1; // 映射不存在
+        pte_t *pte = walk(pt, va);
+        if (!pte || !(*pte & PTE_V)) return -EFAULT;
+        uint64_t flags = pte_flags(*pte);
+        if (!(flags & PTE_U) || !(flags & PTE_W)) return -EFAULT;
+        uintptr_t kva = (pte_ppn(*pte) << 12) | (va & 0xFFF);
 
         // 计算当前页剩余可写长度
         size_t page_offset = va & (PAGE_SIZE - 1);
@@ -514,8 +581,11 @@ int copy_from_user(PageTable *pt, void *k_dst, uintptr_t u_src, size_t len)
 
     while (copied < len) {
         uintptr_t va = u_src + copied;
-        uintptr_t kva = user_va_to_kva(pt, va);
-        if (kva == 0) return -1;
+        pte_t *pte = walk(pt, va);
+        if (!pte || !(*pte & PTE_V)) return -EFAULT;
+        uint64_t flags = pte_flags(*pte);
+        if (!(flags & PTE_U) || !(flags & PTE_R)) return -EFAULT;
+        uintptr_t kva = (pte_ppn(*pte) << 12) | (va & 0xFFF);
 
         size_t page_offset = va & (PAGE_SIZE - 1);
         size_t page_remain = PAGE_SIZE - page_offset;

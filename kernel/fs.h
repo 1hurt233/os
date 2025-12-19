@@ -47,6 +47,8 @@ typedef enum {
     FD_INODE,      // 普通文件
     FD_DIR,        // 目录（用于 openat(dirfd, ...)）
     FD_PIPE,       // 管道
+    FD_PROC,       // /proc 伪文件
+    FD_EMBED,      // 内核内置只读文件（供动态链接器/预加载）
 } FileType;
 
 // File 结构：内核统一的“文件”抽象
@@ -78,6 +80,7 @@ enum {
 // 在内核中打开一个文件名对应的文件（目前用内存文件系统实现）
 File *fs_open_file(const char *name, int flags);
 File *fs_open_dir(const char *name);
+File *fs_open_proc(const char *path);
 
 // 关闭一个 File（只真正释放 FD_INODE 对应的资源）
 void fs_file_close(File *f);
@@ -100,4 +103,10 @@ long sys_close_fd(int fd);
 size_t file_read_all(File *f, uint8_t *buf, size_t buf_cap);
 size_t fs_read_at(File *f, size_t offset, void *dst, size_t len);
 int    fs_fstat(File *f, KStat *st);
+int64_t fs_lseek(File *f, int64_t offset, int whence);
+int64_t fs_ftruncate(File *f, uint64_t size);
 int    pipe_create(File **out_rd, File **out_wr);
+int    pipe_create_duplex(File **out_rw);
+
+// 从 File 里提取一个可读的绝对路径（仅对 FD_INODE/FD_DIR 生效）
+int fs_file_get_path(File *f, char *buf, size_t cap);

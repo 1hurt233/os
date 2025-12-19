@@ -14,9 +14,9 @@ ARCH    = -march=rv64imac -mabi=lp64
 CFLAGS  = $(ARCH) -mcmodel=medany \
           -nostdlib -ffreestanding -fno-builtin \
           -fno-pic -fno-stack-protector \
-          -Wall -O2 -I$(SRC_DIR)
+          -Wall -O2 -I$(SRC_DIR) -MMD -MP
 
-ASFLAGS = $(ARCH) -mcmodel=medany -nostdlib -ffreestanding
+ASFLAGS = $(ARCH) -mcmodel=medany -nostdlib -ffreestanding -MMD -MP
 
 # --------- COMMON 源文件（所有 app 都会链接这些） ---------
 COMMON_C = \
@@ -35,6 +35,7 @@ APP_SRCS  = $(wildcard $(SRC_DIR)/app*.c $(SRC_DIR)/ch5b_*.c)
 APP_NAMES = $(notdir $(APP_SRCS:.c=))        # app0 app1 app2 ...
 APP_ELFS  = $(APP_NAMES:%=$(OUT_DIR)/%.elf)
 APP_BINS  = $(APP_NAMES:%=$(OUT_DIR)/%.bin)
+APP_OBJS  = $(APP_NAMES:%=$(OUT_DIR)/%.o)
 
 # 默认：生成所有 appX.bin
 all: $(APP_BINS) $(APP_ELFS)
@@ -64,3 +65,7 @@ $(OUT_DIR)/%.o: $(SRC_DIR)/%.S
 .PHONY: clean
 clean:
 	rm -rf $(OUT_DIR)
+
+# Auto header dependencies
+DEPS := $(COMMON_OBJS:.o=.d) $(APP_OBJS:.o=.d)
+-include $(DEPS)

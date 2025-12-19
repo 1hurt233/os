@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define MAX_APP_NUM       16
+#define MAX_APP_NUM       64
 #define APP_BASE_ADDRESS  0x81000000UL   // 用户程序加载地址
 #define APP_SIZE_LIMIT    0x20000UL      // 单个 app 最大大小（按需改）
 

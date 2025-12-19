@@ -51,6 +51,7 @@ static inline long syscall4(long id, long arg0, long arg1, long arg2, long arg3)
 }
 
 enum {
+    SYSCALL_MKDIRAT = 34,
     SYSCALL_OPENAT  = 56,
     SYSCALL_CLOSE   = 57,
     SYSCALL_READ    = 63,
@@ -85,6 +86,16 @@ long sys_openat(long dirfd, const char *path, int flags, int mode)
 long sys_open(const char *path, int flags)
 {
     return sys_openat(AT_FDCWD, path, flags, 0);
+}
+
+long sys_mkdirat(long dirfd, const char *path, int mode)
+{
+    return syscall3(SYSCALL_MKDIRAT, dirfd, (long)path, mode);
+}
+
+long sys_mkdir(const char *path, int mode)
+{
+    return sys_mkdirat(AT_FDCWD, path, mode);
 }
 
 long sys_close(long fd)

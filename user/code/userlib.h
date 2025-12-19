@@ -24,6 +24,7 @@ long read(long fd, void *buf, size_t len);
 /* 打开/关闭文件 */
 int  open(const char *path, int flags);
 int  close(int fd);
+int  mkdir(const char *path, int mode);
 
 /* 退出应用程序：此函数不会返回 */
 __attribute__((noreturn))

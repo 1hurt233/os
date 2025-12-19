@@ -10,6 +10,72 @@
 // Route-B 需要直接用 lwext4 读取 ELF 文件
 #include "ext4.h"
 
+typedef struct {
+    struct ext4_file *f;
+} Ext4ReaderCtx;
+
+static int ext4_read_at(void *ctx, uint64_t off, void *dst, size_t len);
+
+static void *k_memcpy(void *dst, const void *src, size_t n);
+
+static int ext4_fopen_interp(struct ext4_file *f, const char *interp_path, const char *argv0)
+{
+    if (!f || !interp_path) return -1;
+
+    if (ext4_fopen(f, interp_path, "r") == 0) {
+        return 0;
+    }
+
+    const char *prefer = NULL;
+    const char *second = NULL;
+    if (argv0 && argv0[0] == '/' && argv0[1] != '\0') {
+        // Detect "/musl/..." or "/glibc/..."
+        if (argv0[1] == 'm' && argv0[2] == 'u' && argv0[3] == 's' &&
+            argv0[4] == 'l' && (argv0[5] == '/' || argv0[5] == '\0')) {
+            prefer = "/musl";
+            second = "/glibc";
+        } else if (argv0[1] == 'g' && argv0[2] == 'l' && argv0[3] == 'i' &&
+                   argv0[4] == 'b' && argv0[5] == 'c' &&
+                   (argv0[6] == '/' || argv0[6] == '\0')) {
+            prefer = "/glibc";
+            second = "/musl";
+        }
+    }
+    if (!prefer) {
+        prefer = "/musl";
+        second = "/glibc";
+    }
+
+    char alt[200];
+    size_t ilen = strlen(interp_path);
+    for (int i = 0; i < 2; i++) {
+        const char *prefix = (i == 0) ? prefer : second;
+        size_t plen = strlen(prefix);
+        if (plen + ilen + 1 >= sizeof(alt)) {
+            continue;
+        }
+        k_memcpy(alt, prefix, plen);
+        k_memcpy(alt + plen, interp_path, ilen + 1);
+        if (ext4_fopen(f, alt, "r") == 0) {
+            return 0;
+        }
+    }
+
+    // musl: ld-musl-*.so.1 通常是 libc.so 的 symlink/hardlink；本镜像里可能只提供 libc.so
+    if (interp_path[0] == '/' && interp_path[1] == 'l' &&
+        interp_path[2] == 'i' && interp_path[3] == 'b' &&
+        interp_path[4] == '/' && interp_path[5] == 'l' &&
+        interp_path[6] == 'd' && interp_path[7] == '-' &&
+        interp_path[8] == 'm' && interp_path[9] == 'u' &&
+        interp_path[10] == 's' && interp_path[11] == 'l') {
+        if (ext4_fopen(f, "/musl/lib/libc.so", "r") == 0) {
+            return 0;
+        }
+    }
+
+    return -1;
+}
+
 extern uintptr_t _num_app[];
 extern char _app_names[];
 // #define USER_STACK_TOP  0x80800000UL // 定义在 mmu.h
@@ -243,6 +309,7 @@ typedef struct {
 } Elf64_Phdr;
 
 #define PT_LOAD 1
+#define PT_INTERP 3
 #define PT_PHDR 6
 #define PF_X 0x1
 #define PF_W 0x2
@@ -261,13 +328,19 @@ typedef struct {
 #define AT_PHDR   3
 #define AT_PHENT  4
 #define AT_PHNUM  5
+#define AT_BASE   7
 #define AT_PAGESZ 6
 #define AT_ENTRY  9
+#define AT_PLATFORM 15
+#define AT_HWCAP    16
+#define AT_CLKTCK   17
 #define AT_UID    11
 #define AT_EUID   12
 #define AT_GID    13
 #define AT_EGID   14
 #define AT_SECURE 23
+#define AT_RANDOM  25
+#define AT_EXECFN  31
 
 typedef struct {
     uint64_t type;
@@ -312,7 +385,7 @@ static int push_u64(PageTable *pt, uintptr_t *sp, uint64_t val)
 }
 
 // 构造一个最小可用的 Linux 风格用户栈：
-//   argc=1, argv[0]=argv0, argv[1]=NULL, envp[0]=NULL, auxv={AT_PAGESZ, AT_NULL}
+//   argc=1, argv[0]=argv0, argv[1]=NULL, envp[0]=NULL, auxv=... AT_NULL
 // 返回 new_sp（指向 argc 的位置）。
 static int build_init_stack(PageTable *pt, const char *argv0,
                             const AuxvPair *auxv, size_t auxv_cnt,
@@ -323,7 +396,27 @@ static int build_init_stack(PageTable *pt, const char *argv0,
 
     uintptr_t sp = stack_top;
 
-    // 1) 把 argv0 字符串放到栈顶附近
+    // 1) 在栈顶附近放 argv0 / AT_PLATFORM / AT_RANDOM 需要的内容
+    // 1.1) random bytes (16 bytes)
+    uint8_t rand_bytes[16];
+    for (int i = 0; i < 16; i++) {
+        // 简单用 entry.S 的地址和 i 混一下，避免全 0
+        rand_bytes[i] = (uint8_t)(((uintptr_t)pt >> (i % 8)) ^ (uintptr_t)i);
+    }
+    sp -= sizeof(rand_bytes);
+    sp &= ~0xFULL;
+    if (user_mem_write(pt, sp, rand_bytes, sizeof(rand_bytes)) < 0) return -1;
+    uintptr_t rand_uaddr = sp;
+
+    // 1.2) platform string
+    const char *platform = "riscv64";
+    size_t plat_len = strlen(platform) + 1;
+    sp -= plat_len;
+    sp &= ~0xFULL;
+    if (user_mem_write(pt, sp, platform, plat_len) < 0) return -1;
+    uintptr_t plat_uaddr = sp;
+
+    // 1.3) argv0 string
     size_t s_len = strlen(argv0) + 1;
     sp -= s_len;
     // 16B 对齐（RISC-V ABI 要求 sp 16 字节对齐）
@@ -332,6 +425,47 @@ static int build_init_stack(PageTable *pt, const char *argv0,
     if (user_mem_write(pt, sp, argv0, s_len) < 0) return -1;
     uintptr_t argv0_uaddr = sp;
 
+    // 1.4) env strings
+    uintptr_t env_preload_uaddr = 0;
+    uintptr_t env_libpath_uaddr = 0;
+    int is_musl = (argv0[0] == '/' && argv0[1] == 'm' && argv0[2] == 'u' &&
+                   argv0[3] == 's' && argv0[4] == 'l' && argv0[5] == '/');
+    int is_glibc = (argv0[0] == '/' && argv0[1] == 'g' && argv0[2] == 'l' &&
+                    argv0[3] == 'i' && argv0[4] == 'b' && argv0[5] == 'c' &&
+                    argv0[6] == '/');
+    if (is_musl || is_glibc) {
+        const char *env_preload = NULL;
+        const char *env_libpath = NULL;
+        if (is_musl) {
+            env_preload = "LD_PRELOAD=/musl/lib/hurtos_sbrkfix.so";
+            env_libpath = "LD_LIBRARY_PATH=/musl/lib";
+        } else {
+            env_libpath = "LD_LIBRARY_PATH=/glibc/lib";
+        }
+
+        size_t l2 = strlen(env_libpath) + 1;
+        sp -= l2;
+        sp &= ~0xFULL;
+        if (user_mem_write(pt, sp, env_libpath, l2) < 0) return -1;
+        env_libpath_uaddr = sp;
+
+        if (env_preload) {
+            size_t l1 = strlen(env_preload) + 1;
+            sp -= l1;
+            sp &= ~0xFULL;
+            if (user_mem_write(pt, sp, env_preload, l1) < 0) return -1;
+            env_preload_uaddr = sp;
+        }
+    }
+
+    int envc = 0;
+    if (env_libpath_uaddr) envc++;
+    if (env_preload_uaddr) envc++;
+
+    if (envc & 1) {
+        sp -= sizeof(uint64_t);
+    }
+
     // 2) 依次 push：auxv、envp、argv、argc（注意：push 是“倒序”构造）
     // auxv 以 AT_NULL 结束：必须保证 AT_NULL 在内存中的 auxv 最后一个条目。
     // 因为 push 是向下增长的，所以要“先 push AT_NULL”，它最终会落在 auxv 末尾。
@@ -339,14 +473,38 @@ static int build_init_stack(PageTable *pt, const char *argv0,
     if (push_u64(pt, &sp, 0) < 0) return -1;          // val
     if (push_u64(pt, &sp, AT_NULL) < 0) return -1;    // type
 
+    // 常用额外 auxv
+    // AT_EXECFN 指向 argv0 的字符串
+    if (push_u64(pt, &sp, argv0_uaddr) < 0) return -1;
+    if (push_u64(pt, &sp, AT_EXECFN) < 0) return -1;
+    // AT_RANDOM 指向 16 bytes
+    if (push_u64(pt, &sp, rand_uaddr) < 0) return -1;
+    if (push_u64(pt, &sp, AT_RANDOM) < 0) return -1;
+    // AT_PLATFORM 指向 platform 字符串
+    if (push_u64(pt, &sp, plat_uaddr) < 0) return -1;
+    if (push_u64(pt, &sp, AT_PLATFORM) < 0) return -1;
+
+    // 给一个保守的 HWCAP/CLKTCK（glibc/musl 可能会用到，不要求特别准确）
+    if (push_u64(pt, &sp, 0) < 0) return -1;
+    if (push_u64(pt, &sp, AT_HWCAP) < 0) return -1;
+    if (push_u64(pt, &sp, 100) < 0) return -1;
+    if (push_u64(pt, &sp, AT_CLKTCK) < 0) return -1;
+
     // 其余 auxv（顺序并不重要，只要最后是 AT_NULL）
     for (size_t i = 0; i < auxv_cnt; i++) {
         if (push_u64(pt, &sp, auxv[i].val) < 0) return -1;
         if (push_u64(pt, &sp, auxv[i].type) < 0) return -1;
     }
 
-    // envp[0] = NULL
-    if (push_u64(pt, &sp, 0) < 0) return -1;
+    // envp (LD_PRELOAD/LD_LIBRARY_PATH for musl)
+    // envp must end with NULL; keep stack 16B-aligned by pushing 0 or 2 entries.
+    if (push_u64(pt, &sp, 0) < 0) return -1; // envp terminator
+    if (env_libpath_uaddr) {
+        if (push_u64(pt, &sp, env_libpath_uaddr) < 0) return -1;
+    }
+    if (env_preload_uaddr) {
+        if (push_u64(pt, &sp, env_preload_uaddr) < 0) return -1;
+    }
 
     // argv[1] = NULL
     if (push_u64(pt, &sp, 0) < 0) return -1;
@@ -357,6 +515,113 @@ static int build_init_stack(PageTable *pt, const char *argv0,
     if (push_u64(pt, &sp, 1) < 0) return -1;
 
     *out_sp = sp;
+    return 0;
+}
+
+// ----------------------------
+// PT_INTERP (dynamic executable) support
+// ----------------------------
+
+// Use a fixed, high enough base for the ELF interpreter (ld.so).
+#define INTERP_BASE 0x20000000UL
+
+static int elf_read_interp_path(ElfReader *rd, const Elf64_Ehdr *ehdr,
+                                char *out, size_t out_cap)
+{
+    if (!rd || !ehdr || !out || out_cap == 0) return -1;
+    out[0] = '\0';
+
+    for (int i = 0; i < ehdr->e_phnum; i++) {
+        Elf64_Phdr ph;
+        uint64_t ph_off = ehdr->e_phoff + (uint64_t)i * (uint64_t)ehdr->e_phentsize;
+        if (rd->read_at(rd->ctx, ph_off, &ph, sizeof(ph)) < 0) return -1;
+        if (ph.p_type != PT_INTERP) continue;
+        if (ph.p_filesz == 0 || ph.p_filesz >= out_cap) return -1;
+        if (ph.p_offset + ph.p_filesz > rd->size) return -1;
+        if (rd->read_at(rd->ctx, ph.p_offset, out, (size_t)ph.p_filesz) < 0) return -1;
+        out[out_cap - 1] = '\0';
+        return 0;
+    }
+    return -1;
+}
+
+static int elf_scan_vaddr_range(ElfReader *rd, const Elf64_Ehdr *ehdr,
+                                uintptr_t *out_min_vaddr_page,
+                                uintptr_t *out_max_vaddr)
+{
+    if (!rd || !ehdr || !out_min_vaddr_page || !out_max_vaddr) return -1;
+    uintptr_t min_vaddr = (uintptr_t)-1;
+    uintptr_t max_vaddr = 0;
+
+    for (int i = 0; i < ehdr->e_phnum; i++) {
+        Elf64_Phdr ph;
+        uint64_t ph_off = ehdr->e_phoff + (uint64_t)i * (uint64_t)ehdr->e_phentsize;
+        if (rd->read_at(rd->ctx, ph_off, &ph, sizeof(ph)) < 0) return -1;
+        if (ph.p_type != PT_LOAD || ph.p_memsz == 0) continue;
+
+        if ((uintptr_t)ph.p_vaddr < min_vaddr) min_vaddr = (uintptr_t)ph.p_vaddr;
+        uintptr_t end = (uintptr_t)(ph.p_vaddr + ph.p_memsz);
+        if (end > max_vaddr) max_vaddr = end;
+    }
+
+    if (min_vaddr == (uintptr_t)-1) return -1;
+
+    *out_min_vaddr_page = (uintptr_t)ROUNDDOWN(min_vaddr, PAGE_SIZE);
+    *out_max_vaddr = max_vaddr;
+    return 0;
+}
+
+static int elf_map_load_segments(PageTable *pt, ElfReader *rd, const Elf64_Ehdr *ehdr,
+                                 uintptr_t load_bias, uintptr_t *io_max_end)
+{
+    if (!pt || !rd || !ehdr) return -1;
+    if (io_max_end) *io_max_end = 0;
+
+    for (int i = 0; i < ehdr->e_phnum; i++) {
+        Elf64_Phdr ph;
+        uint64_t ph_off = ehdr->e_phoff + (uint64_t)i * (uint64_t)ehdr->e_phentsize;
+        if (rd->read_at(rd->ctx, ph_off, &ph, sizeof(ph)) < 0) return -1;
+
+        if (ph.p_type != PT_LOAD) continue;
+        if (ph.p_memsz == 0) continue;
+        if (ph.p_offset + ph.p_filesz > rd->size) return -1;
+
+        uint64_t vaddr  = ph.p_vaddr;
+        uint64_t memsz  = ph.p_memsz;
+        uint64_t filesz = ph.p_filesz;
+        uint64_t offset = ph.p_offset;
+        uint32_t flags  = ph.p_flags;
+
+        uintptr_t seg_end = (uintptr_t)(load_bias + vaddr + memsz);
+        if (io_max_end && seg_end > *io_max_end) *io_max_end = seg_end;
+
+        uint64_t map_flags = PTE_U;
+        if (flags & PF_R) map_flags |= PTE_R;
+        if (flags & PF_W) map_flags |= PTE_W;
+        if (flags & PF_X) map_flags |= PTE_X;
+
+        uintptr_t start_va = (uintptr_t)ROUNDDOWN(load_bias + vaddr, PAGE_SIZE);
+        uintptr_t end_va   = (uintptr_t)ROUNDUP(load_bias + vaddr + memsz, PAGE_SIZE);
+
+        for (uintptr_t va = start_va; va < end_va; va += PAGE_SIZE) {
+            uintptr_t pa = alloc_frame();
+            if (!pa) return -1;
+            pt_map(pt, va, pa, map_flags);
+
+            uintptr_t seg_vaddr = (uintptr_t)(load_bias + vaddr);
+            uintptr_t file_end  = seg_vaddr + (uintptr_t)filesz;
+            uintptr_t chunk_start = MAX(seg_vaddr, va);
+            uintptr_t chunk_end   = MIN(file_end, va + PAGE_SIZE);
+            if (chunk_start < chunk_end) {
+                uint64_t n = (uint64_t)(chunk_end - chunk_start);
+                uint64_t file_off = offset + (uint64_t)(chunk_start - seg_vaddr);
+                uint64_t page_off = (uint64_t)(chunk_start - va);
+                if (rd->read_at(rd->ctx, file_off, (void *)(pa + page_off), (size_t)n) < 0) {
+                    return -1;
+                }
+            }
+        }
+    }
     return 0;
 }
 
@@ -408,6 +673,10 @@ static int load_elf_for_task_with_reader(Task *t, ElfReader *rd,
         return -1;
     }
 
+    // Detect PT_INTERP (dynamic executable)
+    char interp_path[128];
+    int has_interp = (elf_read_interp_path(rd, &ehdr, interp_path, sizeof(interp_path)) == 0);
+
     // 2) 销毁旧页表
     if (t->user_satp) {
         user_pagetable_destroy(&t->user_pt);
@@ -426,53 +695,66 @@ static int load_elf_for_task_with_reader(Task *t, ElfReader *rd,
     uintptr_t tramp_pa = (uintptr_t)strampoline & ~(PAGE_SIZE - 1);
     pt_map(&t->user_pt, TRAMPOLINE, tramp_pa, PTE_R | PTE_X);
 
-    // 5) 遍历 Program Headers 并加载
-    uintptr_t max_end = 0; // 用于初始化 brk：记录所有 LOAD 段末尾的最大值
-    for (int i = 0; i < ehdr.e_phnum; i++) {
-        Elf64_Phdr ph;
-        uint64_t ph_off = ehdr.e_phoff + (uint64_t)i * (uint64_t)ehdr.e_phentsize;
-        if (rd->read_at(rd->ctx, ph_off, &ph, sizeof(ph)) < 0) return -1;
+    // 5) 加载主程序（ET_DYN 默认放到 USER_CODE_START 位置，避免映射到 0）
+    uintptr_t prog_min_vaddr_page = 0;
+    uintptr_t prog_max_vaddr = 0;
+    if (elf_scan_vaddr_range(rd, &ehdr, &prog_min_vaddr_page, &prog_max_vaddr) < 0) {
+        return -1;
+    }
 
-        if (ph.p_type != PT_LOAD) continue;
-        if (ph.p_memsz == 0) continue;
-        if (ph.p_offset + ph.p_filesz > rd->size) return -1;
+    uintptr_t prog_load_bias = 0;
+    if (ehdr.e_type != 2 /* ET_EXEC */) {
+        // ET_DYN/PIE: relocate to USER_CODE_START by default
+        uintptr_t prog_base = USER_CODE_START;
+        prog_load_bias = prog_base - prog_min_vaddr_page;
+    }
 
-        uint64_t vaddr  = ph.p_vaddr;
-        uint64_t memsz  = ph.p_memsz;
-        uint64_t filesz = ph.p_filesz;
-        uint64_t offset = ph.p_offset;
-        uint32_t flags  = ph.p_flags;
+    uintptr_t max_end = 0;
+    if (elf_map_load_segments(&t->user_pt, rd, &ehdr, prog_load_bias, &max_end) < 0) {
+        return -1;
+    }
 
-        uintptr_t seg_end = (uintptr_t)(vaddr + memsz);
-        if (seg_end > max_end) max_end = seg_end;
-
-        // map flags
-        uint64_t map_flags = PTE_U;
-        if (flags & PF_R) map_flags |= PTE_R;
-        if (flags & PF_W) map_flags |= PTE_W;
-        if (flags & PF_X) map_flags |= PTE_X;
-
-        uintptr_t start_va = (uintptr_t)ROUNDDOWN(vaddr, PAGE_SIZE);
-        uintptr_t end_va   = (uintptr_t)ROUNDUP(vaddr + memsz, PAGE_SIZE);
-
-        for (uintptr_t va = start_va; va < end_va; va += PAGE_SIZE) {
-            uintptr_t pa = alloc_frame();
-            if (!pa) return -1;
-            // alloc_frame 已经清零
-            pt_map(&t->user_pt, va, pa, map_flags);
-
-            // 只把文件中存在的部分读进来，其余（.bss）保持 0
-            uintptr_t chunk_start = MAX((uintptr_t)vaddr, va);
-            uintptr_t chunk_end   = MIN((uintptr_t)(vaddr + filesz), va + PAGE_SIZE);
-            if (chunk_start < chunk_end) {
-                uint64_t n = (uint64_t)(chunk_end - chunk_start);
-                uint64_t file_off = offset + (uint64_t)(chunk_start - (uintptr_t)vaddr);
-                uint64_t page_off = (uint64_t)(chunk_start - va);
-                if (rd->read_at(rd->ctx, file_off, (void *)(pa + page_off), (size_t)n) < 0) {
-                    return -1;
-                }
-            }
+    // 5.1) 如果有 interpreter，再加载 interpreter 到固定高地址
+    uintptr_t interp_load_bias = 0;
+    uint64_t interp_entry = 0;
+    if (has_interp) {
+        struct ext4_file ifile;
+        k_memset(&ifile, 0, sizeof(ifile));
+        if (ext4_fopen_interp(&ifile, interp_path, argv0) != 0) {
+            k_puts("interp open failed: ");
+            k_puts(interp_path);
+            k_putc('\n');
+            return -1;
         }
+
+        uint64_t isz = ext4_fsize(&ifile);
+        Ext4ReaderCtx ix = { .f = &ifile };
+        ElfReader ird = { .read_at = ext4_read_at, .size = isz, .ctx = &ix };
+
+        Elf64_Ehdr iehdr;
+        if (ird.read_at(ird.ctx, 0, &iehdr, sizeof(iehdr)) < 0) {
+            ext4_fclose(&ifile);
+            return -1;
+        }
+        if (iehdr.e_ident[0] != 0x7f || iehdr.e_ident[1] != 'E' ||
+            iehdr.e_ident[2] != 'L'  || iehdr.e_ident[3] != 'F') {
+            ext4_fclose(&ifile);
+            return -1;
+        }
+
+        uintptr_t imin_page = 0, imax = 0;
+        if (elf_scan_vaddr_range(&ird, &iehdr, &imin_page, &imax) < 0) {
+            ext4_fclose(&ifile);
+            return -1;
+        }
+        interp_load_bias = INTERP_BASE - imin_page;
+        if (elf_map_load_segments(&t->user_pt, &ird, &iehdr, interp_load_bias, NULL) < 0) {
+            ext4_fclose(&ifile);
+            return -1;
+        }
+
+        interp_entry = (uint64_t)(interp_load_bias + iehdr.e_entry);
+        ext4_fclose(&ifile);
     }
 
     // 初始化 brk：默认堆顶从程序数据段末尾开始
@@ -529,20 +811,23 @@ static int load_elf_for_task_with_reader(Task *t, ElfReader *rd,
     }
 
     // auxv：尽量提供最常用的一些字段，增强对 musl/glibc 启动代码的兼容性
-    AuxvPair auxv[12];
+    AuxvPair auxv[24];
     size_t auxc = 0;
     if (phdr_va) {
-        auxv[auxc++] = (AuxvPair){ .type = AT_PHDR, .val = phdr_va };
+        auxv[auxc++] = (AuxvPair){ .type = AT_PHDR, .val = (uint64_t)(prog_load_bias + phdr_va) };
     }
     auxv[auxc++] = (AuxvPair){ .type = AT_PHENT, .val = sizeof(Elf64_Phdr) };
     auxv[auxc++] = (AuxvPair){ .type = AT_PHNUM, .val = ehdr.e_phnum };
     auxv[auxc++] = (AuxvPair){ .type = AT_PAGESZ, .val = PAGE_SIZE };
-    auxv[auxc++] = (AuxvPair){ .type = AT_ENTRY, .val = ehdr.e_entry };
+    auxv[auxc++] = (AuxvPair){ .type = AT_ENTRY, .val = (uint64_t)(prog_load_bias + ehdr.e_entry) };
     auxv[auxc++] = (AuxvPair){ .type = AT_UID, .val = 0 };
     auxv[auxc++] = (AuxvPair){ .type = AT_EUID, .val = 0 };
     auxv[auxc++] = (AuxvPair){ .type = AT_GID, .val = 0 };
     auxv[auxc++] = (AuxvPair){ .type = AT_EGID, .val = 0 };
     auxv[auxc++] = (AuxvPair){ .type = AT_SECURE, .val = 0 };
+    if (has_interp) {
+        auxv[auxc++] = (AuxvPair){ .type = AT_BASE, .val = (uint64_t)interp_load_bias };
+    }
 
     uintptr_t user_sp = 0;
     if (build_init_stack(&t->user_pt, argv0, auxv, auxc, stack_top, &user_sp) < 0) {
@@ -553,7 +838,7 @@ static int load_elf_for_task_with_reader(Task *t, ElfReader *rd,
     TrapContext *tf = t->trap_cx;
     for (int i = 0; i < 32; i++) tf->x[i] = 0;
 
-    tf->sepc = ehdr.e_entry;
+    tf->sepc = has_interp ? interp_entry : (uint64_t)(prog_load_bias + ehdr.e_entry);
     tf->x[2] = user_sp;           // sp
     tf->x[10] = 1;                // a0 = argc (可选，兼容部分自制运行时)
     tf->x[11] = user_sp + 8;      // a1 = argv (可选)
@@ -590,10 +875,6 @@ static int mem_read_at(void *ctx, uint64_t off, void *dst, size_t len)
     k_memcpy(dst, m->data + off, len);
     return 0;
 }
-
-typedef struct {
-    struct ext4_file *f;
-} Ext4ReaderCtx;
 
 static int ext4_read_at(void *ctx, uint64_t off, void *dst, size_t len)
 {

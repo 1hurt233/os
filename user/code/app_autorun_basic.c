@@ -5,6 +5,8 @@ int main(void)
     const char *suites[] = {
         "app_run_basic_musl",
         "app_run_basic_glibc",
+        "app_run_ltp_musl",
+        "app_run_ltp_glibc",
         NULL,
     };
 

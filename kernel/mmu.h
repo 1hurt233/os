@@ -1,6 +1,7 @@
 // kernel/mmu.h
 #pragma once
 #include <stdint.h>
+#include <stddef.h>
 #include "trap.h"
 
 #define PAGE_SIZE      0x1000UL      // 4 KiB
@@ -16,6 +17,8 @@
 #define PTE_G  (1ULL << 5) 
 #define PTE_A  (1ULL << 6) // A(Accessed) 记录自从页表项上的这一位被清零之后，页表项的对应虚拟页面是否被访问过；
 #define PTE_D  (1ULL << 7) // D(Dirty) 则记录自从页表项上的这一位被清零之后，页表项的对应虚拟页表是否被修改过。
+// 软件自用位（Sv39 的 RSW[1:0]），硬件忽略
+#define PTE_SW_SHARE (1ULL << 8)
 
 typedef uint64_t pte_t;
 
@@ -46,6 +49,10 @@ void user_pagetable_clone(PageTable *new_pt, TrapContext **new_trap_cx, uint64_t
 void user_pagetable_destroy(PageTable *pt);
 
 uintptr_t user_va_to_kva(PageTable *pt, uintptr_t va);
+
+// Copy helpers used by syscalls/filesystem
+int copy_to_user(PageTable *pt, uintptr_t u_dst, const void *k_src, size_t len);
+int copy_from_user(PageTable *pt, void *k_dst, uintptr_t u_src, size_t len);
 
 // 暴露物理内存分配接口
 uintptr_t alloc_frame(void);

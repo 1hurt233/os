@@ -13,6 +13,7 @@ endif
 
 CC      = $(CROSS_COMPILE)gcc
 AS      = $(CROSS_COMPILE)gcc      # 用 gcc 当汇编器，方便带上 -march/-mabi
+LD      = $(CROSS_COMPILE)ld
 OBJCOPY = $(CROSS_COMPILE)objcopy
 OBJDUMP = $(CROSS_COMPILE)objdump
 
@@ -24,8 +25,8 @@ OUT_DIR = target
 # 按你机器情况选合适指令集：rv64imac / rv64gc 等
 ARCH  = -march=rv64imac -mabi=lp64
 CFLAGS  = $(ARCH) -mcmodel=medany -nostdlib -ffreestanding -fno-builtin \
-          -fno-pic -fno-stack-protector -Wall -O2
-ASFLAGS = $(ARCH) -mcmodel=medany -nostdlib -ffreestanding
+          -fno-pic -fno-stack-protector -Wall -O2 -MMD -MP
+ASFLAGS = $(ARCH) -mcmodel=medany -nostdlib -ffreestanding -MMD -MP
 LDFLAGS = $(ARCH) -mcmodel=medany -nostdlib -ffreestanding -T $(SRC_DIR)/os.ld \
           -Wl,-nostdlib -Wl,-static -Wl,--no-relax
 
@@ -70,6 +71,21 @@ CFLAGS += -I$(LWEXT4_DIR)/include -I$(SRC_DIR) -DLWEXT4_NO_STDIO \
 OBJS = $(SRCS_ASM:$(SRC_DIR)/%.S=$(OUT_DIR)/%.o) \
        $(SRCS_C:$(SRC_DIR)/%.c=$(OUT_DIR)/%.o) \
        $(LWEXT4_OBJS)
+
+# ========= Musl preload (fix sbrk/brk) =========
+PRELOAD_SRC := preload/sbrkfix.c
+PRELOAD_B64 := preload/hurtos_sbrkfix.so.b64
+PRELOAD_SO  := $(OUT_DIR)/hurtos_sbrkfix.so
+PRELOAD_OBJ := $(OUT_DIR)/hurtos_sbrkfix_blob.o
+
+OBJS += $(PRELOAD_OBJ)
+
+$(PRELOAD_SO): $(PRELOAD_B64)
+	@mkdir -p $(OUT_DIR)
+	base64 -d $< > $@
+
+$(PRELOAD_OBJ): $(PRELOAD_SO)
+	$(LD) -r -b binary -o $@ $<
 
 ELF = $(OUT_DIR)/os.elf
 BIN = $(OUT_DIR)/os.bin
@@ -154,3 +170,7 @@ debug:
   -bios opensbi.bin \
   -kernel target/os.elf \
   -S -s
+
+# Auto header dependencies
+DEPS := $(OBJS:.o=.d)
+-include $(DEPS)
